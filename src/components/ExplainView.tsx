@@ -1,10 +1,21 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2, Code2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Code2, Copy } from "lucide-react";
 import type { ExplainNode, ExplainReport } from "../types/db";
 
 interface ExplainViewProps {
   report: ExplainReport | null;
   loading: boolean;
+  onOpenIndexSql?: (sql: string) => void;
+}
+
+function buildIndexSql(suggestion: string): string | null {
+  const tblMatch = suggestion.match(/on\s+'([^']+)'/i);
+  if (!tblMatch) return null;
+  const table = tblMatch[1];
+  const filterMatch = suggestion.match(/Filter:\s*\(?([a-zA-Z_][a-zA-Z0-9_]*)/i);
+  const col = filterMatch ? filterMatch[1] : "<column_name>";
+  const idxName = `idx_${table}_${col === "<column_name>" ? "col" : col}`;
+  return `CREATE INDEX ${idxName} ON ${table} (${col});`;
 }
 
 function PlanNodeItem({ node, depth = 0, maxTime }: { node: ExplainNode; depth?: number; maxTime: number }) {
@@ -68,7 +79,7 @@ function PlanNodeItem({ node, depth = 0, maxTime }: { node: ExplainNode; depth?:
   );
 }
 
-export function ExplainView({ report, loading }: ExplainViewProps) {
+export function ExplainView({ report, loading, onOpenIndexSql }: ExplainViewProps) {
   const [showRaw, setShowRaw] = useState(false);
 
   if (loading) {
@@ -93,15 +104,41 @@ export function ExplainView({ report, loading }: ExplainViewProps) {
     <div className="h-full overflow-y-auto p-3 space-y-3 text-xs">
       {/* Index Advisor */}
       {report.suggestions.length > 0 ? (
-        <div className="p-2.5 rounded border border-amber-500/30 bg-amber-500/10 space-y-1">
+        <div className="p-2.5 rounded border border-amber-500/30 bg-amber-500/10 space-y-2">
           <div className="font-semibold text-amber-300 flex items-center gap-1.5">
             <AlertTriangle className="w-3.5 h-3.5" />
             Index Advisor ({report.suggestions.length} suggestion)
           </div>
-          <ul className="list-disc pl-5 space-y-0.5 text-amber-200/90 font-mono-code text-[11px]">
-            {report.suggestions.map((s, i) => (
-              <li key={i}>{s}</li>
-            ))}
+          <ul className="space-y-1.5 text-amber-200/90 font-mono-code text-[11px]">
+            {report.suggestions.map((s, i) => {
+              const idxSql = buildIndexSql(s);
+              return (
+                <li key={i} className="space-y-1">
+                  <div>• {s}</div>
+                  {idxSql && (
+                    <div className="flex flex-wrap items-center gap-2 pl-3">
+                      <code className="px-1.5 py-0.5 rounded bg-zinc-950/80 border border-amber-500/30 text-amber-200">
+                        {idxSql}
+                      </code>
+                      <button
+                        onClick={() => navigator.clipboard.writeText(idxSql)}
+                        className="px-1.5 py-0.5 rounded border border-zinc-700 hover:bg-zinc-800 text-zinc-200 font-sans text-[10px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-2.5 h-2.5" /> Copy
+                      </button>
+                      {onOpenIndexSql && (
+                        <button
+                          onClick={() => onOpenIndexSql(idxSql)}
+                          className="px-1.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 font-sans font-semibold text-[10px] cursor-pointer"
+                        >
+                          Open in Tab
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : (

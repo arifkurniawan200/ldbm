@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { format as formatSql } from "sql-formatter";
 import {
+  ArrowRightLeft,
   BarChart3,
   BookmarkPlus,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   Copy,
   Database,
   Download,
+  FolderOpen,
   GitCompare,
   HelpCircle,
   Moon,
@@ -21,6 +23,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Square,
   Sun,
@@ -31,11 +34,14 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { CloneResultModal } from "./components/CloneResultModal";
+import { ColumnStatsModal } from "./components/ColumnStatsModal";
 import { ConnectionModal } from "./components/ConnectionModal";
 import { ErdModal } from "./components/ErdModal";
 import { ExplainView } from "./components/ExplainView";
 import { HistoryModal } from "./components/HistoryModal";
 import { ImportCsvModal } from "./components/ImportCsvModal";
+import { JsonTreeView } from "./components/JsonTreeView";
 import { MockDataModal } from "./components/MockDataModal";
 import { ResultChart } from "./components/ResultChart";
 import { ResultDiffView } from "./components/ResultDiffView";
@@ -144,8 +150,39 @@ export default function App() {
   const [schemaAutocomplete, setSchemaAutocomplete] = useState<Record<string, string[]>>({});
   const [tableFilter, setTableFilter] = useState("");
 
-  const [tabs, setTabs] = useState<QueryTab[]>(() => [createTab(1)]);
-  const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0].id);
+  const [tabs, setTabs] = useState<QueryTab[]>(() => {
+    try {
+      const raw = localStorage.getItem("ldbm_session_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          tabs?: Array<{ id: string; title: string; sql: string; sourceTable?: string }>;
+        };
+        if (parsed.tabs && parsed.tabs.length > 0) {
+          return parsed.tabs.map((t, i) => ({
+            ...createTab(i + 1, t.sql),
+            id: t.id,
+            title: t.title,
+            sourceTable: t.sourceTable,
+          }));
+        }
+      }
+    } catch {
+      // Ignore corrupt session
+    }
+    return [createTab(1)];
+  });
+  const [activeTabId, setActiveTabId] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem("ldbm_session_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { activeTabId?: string };
+        if (parsed.activeTabId) return parsed.activeTabId;
+      }
+    } catch {
+      // Ignore
+    }
+    return tabs[0].id;
+  });
   const [limit, setLimit] = useState<number>(1000);
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
 
@@ -167,6 +204,11 @@ export default function App() {
   const [showCmdPalette, setShowCmdPalette] = useState(false);
   const [showSqlPreview, setShowSqlPreview] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [maskPii, setMaskPii] = useState(false);
+  const [showCloneModal, setShowCloneModal] = useState(false);
+  const [profileColIdx, setProfileColIdx] = useState<number | null>(null);
+  const [workspaceFiles, setWorkspaceFiles] = useState<Array<{ name: string; content: string }>>([]);
+  const workspaceInputRef = useRef<HTMLInputElement>(null);
   const [resultViewTab, setResultViewTab] = useState<"results" | "messages" | "explain" | "chart" | "diff">("results");
   const [compareTabId, setCompareTabId] = useState<string | null>(null);
   const [txMode, setTxMode] = useState<"auto" | "atomic" | "dryrun">("auto");
@@ -196,6 +238,16 @@ export default function App() {
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
     [tabs, activeTabId]
   );
+
+  useEffect(() => {
+    const compact = tabs.map((t) => ({
+      id: t.id,
+      title: t.title,
+      sql: t.sql,
+      sourceTable: t.sourceTable,
+    }));
+    localStorage.setItem("ldbm_session_v1", JSON.stringify({ tabs: compact, activeTabId }));
+  }, [tabs, activeTabId]);
 
   const errorLoc = useMemo(() => {
     if (!activeTab.error) return null;
@@ -618,6 +670,25 @@ export default function App() {
     await saveQuerySnippet(title.trim(), activeTab.sql);
   };
 
+  const maskPiiValue = (colName: string, val: string): string => {
+    if (!maskPii) return val;
+    const lower = colName.toLowerCase();
+    const isSensitive =
+      /(email|e_mail|phone|mobile|telp|hp|password|passwd|secret|token|api_key|nik|ktp|ssn|card|credit|address|alamat)/.test(
+        lower
+      );
+    if (!isSensitive) return val;
+    if (lower.includes("email") && val.includes("@")) {
+      const [u, d] = val.split("@");
+      return `${u.slice(0, 2)}***@${d}`;
+    }
+    if (/(password|passwd|secret|token|api_key)/.test(lower)) {
+      return "••••••••";
+    }
+    if (val.length <= 4) return "****";
+    return `${val.slice(0, 2)}${"*".repeat(Math.min(6, val.length - 4))}${val.slice(-2)}`;
+  };
+
   const handleExport = async (formatType: "csv" | "json" | "sql" | "md") => {
     if (activeTab.columns.length === 0) return;
     const baseName = activeTab.title.replace(/\.sql$/, "");
@@ -628,7 +699,11 @@ export default function App() {
       const body = activeTab.rows
         .map((row) =>
           row
-            .map((cell) => (cell.type === "Null" ? "" : escapeCsv(formatCellText(cell))))
+            .map((cell, i) =>
+              cell.type === "Null"
+                ? ""
+                : escapeCsv(maskPiiValue(activeTab.columns[i]?.name ?? "", formatCellText(cell)))
+            )
             .join(",")
         )
         .join("\n");
@@ -639,9 +714,13 @@ export default function App() {
         activeTab.columns.forEach((col, i) => {
           const cell = row[i];
           if (!cell || cell.type === "Null") obj[col.name] = null;
-          else if (cell.type === "Bool" || cell.type === "Int" || cell.type === "Float")
-            obj[col.name] = cell.value;
-          else obj[col.name] = formatCellText(cell);
+          else if (cell.type === "Bool" || cell.type === "Int" || cell.type === "Float") {
+            obj[col.name] = maskPii
+              ? maskPiiValue(col.name, String(cell.value))
+              : cell.value;
+          } else {
+            obj[col.name] = maskPiiValue(col.name, formatCellText(cell));
+          }
         });
         return obj;
       });
@@ -652,11 +731,14 @@ export default function App() {
       const colsStr = activeTab.columns.map((c) => `${q}${c.name}${q}`).join(", ");
       const stmts = activeTab.rows.map((row) => {
         const vals = row
-          .map((cell) => {
+          .map((cell, i) => {
             if (cell.type === "Null") return "NULL";
-            if (cell.type === "Int" || cell.type === "Float" || cell.type === "Bool")
+            const colName = activeTab.columns[i]?.name ?? "";
+            const raw = formatCellText(cell);
+            const masked = maskPiiValue(colName, raw);
+            if (masked === raw && (cell.type === "Int" || cell.type === "Float" || cell.type === "Bool"))
               return String(cell.value);
-            return `'${formatCellText(cell).replace(/'/g, "''")}'`;
+            return `'${masked.replace(/'/g, "''")}'`;
           })
           .join(", ");
         return `INSERT INTO ${q}${tbl}${q} (${colsStr}) VALUES (${vals});`;
@@ -669,7 +751,11 @@ export default function App() {
         .map(
           (row) =>
             `| ${row
-              .map((cell) => (cell.type === "Null" ? "_NULL_" : formatCellText(cell).replace(/\|/g, "\\|")))
+              .map((cell, i) =>
+                cell.type === "Null"
+                  ? "_NULL_"
+                  : maskPiiValue(activeTab.columns[i]?.name ?? "", formatCellText(cell)).replace(/\|/g, "\\|")
+              )
               .join(" | ")} |`
         )
         .join("\n");
@@ -1070,6 +1156,61 @@ export default function App() {
                 </button>
               ))}
             </div>
+
+            {/* Local SQL Workspace Folder */}
+            <div className="border-t border-zinc-800 p-1.5 text-xs">
+              <div className="flex items-center justify-between px-1 mb-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                  SQL Folder
+                </span>
+                <button
+                  onClick={() => workspaceInputRef.current?.click()}
+                  className="px-1.5 py-0.5 rounded hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 text-[11px] cursor-pointer"
+                  title="Open local folder of .sql files"
+                >
+                  <FolderOpen className="w-3 h-3 text-sky-400" /> Open
+                </button>
+                <input
+                  ref={workspaceInputRef}
+                  type="file"
+                  multiple
+                  accept=".sql"
+                  {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
+                  className="hidden"
+                  onChange={async (e) => {
+                    const files = Array.from(e.target.files ?? []).filter((f) =>
+                      f.name.toLowerCase().endsWith(".sql")
+                    );
+                    const loaded = await Promise.all(
+                      files.slice(0, 100).map(async (f) => ({
+                        name: f.webkitRelativePath || f.name,
+                        content: await f.text(),
+                      }))
+                    );
+                    setWorkspaceFiles(loaded);
+                  }}
+                />
+              </div>
+              {workspaceFiles.length > 0 && (
+                <div className="max-h-28 overflow-y-auto space-y-0.5">
+                  {workspaceFiles.map((wf) => (
+                    <button
+                      key={wf.name}
+                      onClick={() => {
+                        const t = createTab(tabs.length + 1, wf.content);
+                        t.title = wf.name.split("/").pop() ?? wf.name;
+                        setTabs((prev) => [...prev, t]);
+                        setActiveTabId(t.id);
+                      }}
+                      className="w-full text-left px-2 py-1 rounded hover:bg-zinc-800 text-zinc-300 truncate text-[11px] font-mono-code cursor-pointer"
+                      title={wf.name}
+                    >
+                      {wf.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </aside>
         )}
 
@@ -1185,6 +1326,24 @@ export default function App() {
               )}
               {activeTab.columns.length > 0 && (
                 <>
+                  <button
+                    onClick={() => setMaskPii((v) => !v)}
+                    className={`px-2 py-0.5 rounded border flex items-center gap-1 cursor-pointer ${
+                      maskPii
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                        : "border-zinc-800 hover:bg-zinc-800 text-zinc-400"
+                    }`}
+                    title="Mask sensitive PII columns (email, phone, token, password, etc.) during export"
+                  >
+                    <ShieldCheck className="w-3 h-3" /> Mask PII
+                  </button>
+                  <button
+                    onClick={() => setShowCloneModal(true)}
+                    className="px-2 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 flex items-center gap-1 cursor-pointer"
+                    title="Clone result rows into another database connection"
+                  >
+                    <ArrowRightLeft className="w-3 h-3" /> Clone to DB
+                  </button>
                   <button
                     onClick={() => handleExport("csv")}
                     className="px-2 py-0.5 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
@@ -1419,6 +1578,7 @@ export default function App() {
                   onSortColumn={activeTab.sourceTable ? handleSortColumn : undefined}
                   foreignKeys={relations}
                   onJumpForeignKey={handleJumpForeignKey}
+                  onProfileColumn={setProfileColIdx}
                 />
               ) : resultViewTab === "messages" ? (
                 <div className="h-full overflow-y-auto p-3 space-y-1.5 text-xs font-mono-code">
@@ -1448,7 +1608,16 @@ export default function App() {
                   )}
                 </div>
               ) : resultViewTab === "explain" ? (
-                <ExplainView report={explainReport} loading={explaining} />
+                <ExplainView
+                  report={explainReport}
+                  loading={explaining}
+                  onOpenIndexSql={(idxSql) => {
+                    const t = createTab(tabs.length + 1, idxSql);
+                    t.title = "create_index.sql";
+                    setTabs((prev) => [...prev, t]);
+                    setActiveTabId(t.id);
+                  }}
+                />
               ) : resultViewTab === "chart" ? (
                 <ResultChart columns={activeTab.columns} rows={activeTab.rows} />
               ) : (
@@ -1482,9 +1651,7 @@ export default function App() {
               ))}
             </div>
             {inspectorTab === "json" ? (
-              <pre className="flex-1 p-3 text-xs font-mono-code overflow-auto text-zinc-300 whitespace-pre-wrap select-text">
-                {selectedRowJson ?? "Select a row in the grid to inspect its values."}
-              </pre>
+              <JsonTreeView jsonString={selectedRowJson} />
             ) : inspectorTab === "structure" ? (
               <div className="flex-1 overflow-y-auto p-2 text-xs space-y-1">
                 {activeTab.tableColumns && activeTab.tableColumns.length > 0 ? (
@@ -1840,6 +2007,33 @@ export default function App() {
       )}
 
       {showShortcuts && <ShortcutModal onClose={() => setShowShortcuts(false)} />}
+
+      {profileColIdx !== null && activeTab.columns[profileColIdx] && (
+        <ColumnStatsModal
+          column={activeTab.columns[profileColIdx]}
+          colIdx={profileColIdx}
+          rows={activeTab.rows}
+          onClose={() => setProfileColIdx(null)}
+        />
+      )}
+
+      {showCloneModal && (
+        <CloneResultModal
+          connections={connections}
+          activeConnId={activeConnId}
+          defaultTableName={`cloned_${activeTab.sourceTable || activeTab.title.replace(/\.sql$/, "")}`}
+          columns={activeTab.columns}
+          rows={activeTab.rows}
+          onClose={() => setShowCloneModal(false)}
+          onSuccess={(msg) => {
+            setScriptMessages((prev) => [
+              ...prev,
+              { id: crypto.randomUUID(), sql: "CLONE TO DB", status: "ok", detail: msg, elapsedMs: 0 },
+            ]);
+            setResultViewTab("messages");
+          }}
+        />
+      )}
     </div>
   );
 }

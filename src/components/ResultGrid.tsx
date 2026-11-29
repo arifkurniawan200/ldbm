@@ -18,6 +18,7 @@ interface ResultGridProps {
   onSortColumn?: (colName: string) => void;
   foreignKeys?: ForeignKeyRelation[];
   onJumpForeignKey?: (toTable: string, toColumn: string, value: CellValue) => void;
+  onProfileColumn?: (colIdx: number) => void;
 }
 
 export function formatCellText(cell: CellValue): string {
@@ -56,6 +57,7 @@ export function ResultGrid({
   onSortColumn,
   foreignKeys = [],
   onJumpForeignKey,
+  onProfileColumn,
 }: ResultGridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [editingCell, setEditingCell] = useState<{ rowIdx: number; colIdx: number } | null>(null);
@@ -419,6 +421,18 @@ export function ResultGrid({
           >
             Copy Row as SQL INSERT
           </button>
+
+          {onProfileColumn && (
+            <button
+              onClick={() => {
+                onProfileColumn(ctxMenu.colIdx);
+                setCtxMenu(null);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-amber-300 cursor-pointer"
+            >
+              Column Stats: {columns[ctxMenu.colIdx]?.name}
+            </button>
+          )}
 
           {(() => {
             const colName = columns[ctxMenu.colIdx]?.name ?? "";
