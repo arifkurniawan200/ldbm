@@ -1,0 +1,57 @@
+export type DbKind = "sqlite" | "postgres";
+export type EnvTag = "dev" | "staging" | "prod";
+
+export interface ConnectionConfig {
+  id: string;
+  name: string;
+  kind: DbKind;
+  env: EnvTag;
+  host?: string;
+  port?: number;
+  database: string;
+  username?: string;
+  password?: string;
+}
+
+export interface ServerInfo {
+  version: string;
+  latency_ms: number;
+}
+
+export interface TableMeta {
+  name: string;
+  table_type: string;
+  estimated_rows: number | null;
+}
+
+export interface ColumnMeta {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  is_primary_key: boolean;
+}
+
+export type CellValue =
+  | { type: "Null" }
+  | { type: "Bool"; value: boolean }
+  | { type: "Int"; value: number }
+  | { type: "Float"; value: number }
+  | { type: "Text"; value: string }
+  | { type: "Bytes"; value: string };
+
+export type QueryChunk =
+  | { event: "Columns"; data: { columns: ColumnMeta[] } }
+  | { event: "Rows"; data: { rows: CellValue[][] } }
+  | { event: "Done"; data: { row_count: number; affected_rows: number | null; elapsed_ms: number } };
+
+export interface QueryTab {
+  id: string;
+  title: string;
+  sql: string;
+  columns: ColumnMeta[];
+  rows: CellValue[][];
+  isRunning: boolean;
+  error: string | null;
+  elapsedMs: number | null;
+  affectedRows: number | null;
+}

@@ -1,0 +1,99 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type {
+  CellValue,
+  ColumnMeta,
+  ConnectionConfig,
+  QueryChunk,
+  ServerInfo,
+  TableMeta,
+} from "../types/db";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function testConnection(config: ConnectionConfig): Promise<ServerInfo> {
+  if (!isTauriRuntime()) {
+    return { version: `${config.kind.toUpperCase()} (Browser Preview)`, latency_ms: 4 };
+  }
+  return invoke<ServerInfo>("test_connection", { config });
+}
+
+export async function connectDb(config: ConnectionConfig): Promise<ServerInfo> {
+  if (!isTauriRuntime()) {
+    return { version: `${config.kind.toUpperCase()} (Browser Preview)`, latency_ms: 5 };
+  }
+  return invoke<ServerInfo>("connect_db", { config });
+}
+
+export async function disconnectDb(connectionId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("disconnect_db", { connectionId });
+}
+
+export async function listSchemas(connectionId: string): Promise<string[]> {
+  if (!isTauriRuntime()) return ["public"];
+  return invoke<string[]>("list_schemas", { connectionId });
+}
+
+export async function listTables(connectionId: string, schema: string): Promise<TableMeta[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { name: "users", table_type: "BASE TABLE", estimated_rows: 48210 },
+      { name: "orders", table_type: "BASE TABLE", estimated_rows: 192400 },
+      { name: "payments", table_type: "BASE TABLE", estimated_rows: 189120 },
+    ];
+  }
+  return invoke<TableMeta[]>("list_tables", { connectionId, schema });
+}
+
+export async function getTableColumns(
+  connectionId: string,
+  schema: string,
+  table: string
+): Promise<ColumnMeta[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { name: "id", data_type: "int8", nullable: false, is_primary_key: true },
+      { name: "email", data_type: "varchar", nullable: false, is_primary_key: false },
+      { name: "full_name", data_type: "text", nullable: true, is_primary_key: false },
+    ];
+  }
+  return invoke<ColumnMeta[]>("get_table_columns", { connectionId, schema, table });
+}
+
+export async function executeQueryStream(
+  connectionId: string,
+  sql: string,
+  limit: number,
+  onChunk: (chunk: QueryChunk) => void
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    onChunk({
+      event: "Columns",
+      data: {
+        columns: [
+          { name: "id", data_type: "int8", nullable: false, is_primary_key: true },
+          { name: "email", data_type: "varchar", nullable: false, is_primary_key: false },
+          { name: "role", data_type: "text", nullable: true, is_primary_key: false },
+        ],
+      },
+    });
+    const demoRows: CellValue[][] = [
+      [{ type: "Int", value: 1 }, { type: "Text", value: "arif@ldbm.dev" }, { type: "Text", value: "admin" }],
+      [{ type: "Int", value: 2 }, { type: "Text", value: "siti@corp.id" }, { type: "Null" }],
+    ];
+    onChunk({ event: "Rows", data: { rows: demoRows } });
+    onChunk({ event: "Done", data: { row_count: 2, affected_rows: null, elapsed_ms: 8 } });
+    return;
+  }
+
+  const channel = new Channel<QueryChunk>();
+  channel.onmessage = onChunk;
+  return invoke("execute_query", {
+    connectionId,
+    sql,
+    limit,
+    onChunk: channel,
+  });
+}
