@@ -1,11 +1,45 @@
 import { useEffect, useRef } from "react";
-import { EditorState } from "@codemirror/state";
-import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
+import { EditorState, StateEffect, StateField } from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+} from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { MySQL, PostgreSQL, SQLite, sql } from "@codemirror/lang-sql";
 import { autocompletion } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
 import type { DbKind } from "../types/db";
+
+const setErrorLineEffect = StateEffect.define<number | null>();
+
+const errorLineDecoration = Decoration.line({
+  attributes: {
+    style: "background-color: rgba(239, 68, 68, 0.16); border-left: 2px solid #ef4444;",
+  },
+});
+
+const errorLineField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decorations, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setErrorLineEffect)) {
+        if (effect.value === null || effect.value < 1 || effect.value > tr.state.doc.lines) {
+          return Decoration.none;
+        }
+        const line = tr.state.doc.line(effect.value);
+        return Decoration.set([errorLineDecoration.range(line.from)]);
+      }
+    }
+    return decorations.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 interface SqlEditorProps {
   value: string;
@@ -16,6 +50,8 @@ interface SqlEditorProps {
   schemaTables?: Record<string, string[]>;
   defaultTable?: string;
   isDark?: boolean;
+  errorLine?: number | null;
+  jumpToLocation?: { line: number; col: number; nonce: number } | null;
 }
 
 export function SqlEditor({
@@ -27,6 +63,8 @@ export function SqlEditor({
   schemaTables = {},
   defaultTable,
   isDark = true,
+  errorLine = null,
+  jumpToLocation = null,
 }: SqlEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -67,6 +105,7 @@ export function SqlEditor({
       highlightActiveLine(),
       history(),
       autocompletion(),
+      errorLineField,
       runShortcut,
       keymap.of([...defaultKeymap, ...historyKeymap]),
       sql({
@@ -125,6 +164,27 @@ export function SqlEditor({
       });
     }
   }, [value]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setErrorLineEffect.of(errorLine ?? null),
+    });
+  }, [errorLine]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !jumpToLocation) return;
+    const targetLine = Math.min(Math.max(1, jumpToLocation.line), view.state.doc.lines);
+    const lineInfo = view.state.doc.line(targetLine);
+    const pos = Math.min(lineInfo.from + Math.max(0, jumpToLocation.col - 1), lineInfo.to);
+    view.dispatch({
+      selection: { anchor: pos },
+      effects: EditorView.scrollIntoView(pos, { y: "center" }),
+    });
+    view.focus();
+  }, [jumpToLocation]);
 
   return <div ref={containerRef} className="h-full w-full overflow-hidden" />;
 }

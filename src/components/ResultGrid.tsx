@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import type { CellValue, ColumnMeta, PendingCellEdit } from "../types/db";
+import type { CellValue, ColumnMeta, ForeignKeyRelation, PendingCellEdit } from "../types/db";
 
 type HighlightColor = "amber" | "emerald" | "sky" | "red";
 
@@ -16,6 +16,8 @@ interface ResultGridProps {
   sortCol?: string | null;
   sortDir?: "asc" | "desc";
   onSortColumn?: (colName: string) => void;
+  foreignKeys?: ForeignKeyRelation[];
+  onJumpForeignKey?: (toTable: string, toColumn: string, value: CellValue) => void;
 }
 
 export function formatCellText(cell: CellValue): string {
@@ -52,6 +54,8 @@ export function ResultGrid({
   sortCol = null,
   sortDir = "asc",
   onSortColumn,
+  foreignKeys = [],
+  onJumpForeignKey,
 }: ResultGridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [editingCell, setEditingCell] = useState<{ rowIdx: number; colIdx: number } | null>(null);
@@ -66,6 +70,24 @@ export function ResultGrid({
     rowIdx: number;
     colIdx: number;
   } | null>(null);
+
+  const fkByCol = useMemo(() => {
+    const map: Record<string, ForeignKeyRelation> = {};
+    if (foreignKeys.length === 0) return map;
+    for (const col of columns) {
+      const exact = sourceTable
+        ? foreignKeys.find(
+            (fk) =>
+              fk.from_table.toLowerCase() === sourceTable.toLowerCase() &&
+              fk.from_column.toLowerCase() === col.name.toLowerCase()
+          )
+        : foreignKeys.find((fk) => fk.from_column.toLowerCase() === col.name.toLowerCase());
+      if (exact) {
+        map[col.name] = exact;
+      }
+    }
+    return map;
+  }, [foreignKeys, columns, sourceTable]);
 
   useEffect(() => {
     setColOrder(columns.map((_, i) => i));
@@ -200,6 +222,14 @@ export function ResultGrid({
               >
                 <span className="truncate flex items-center gap-1">
                   {col.name}
+                  {fkByCol[col.name] && (
+                    <span
+                      className="text-[9px] px-1 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 font-normal"
+                      title={`FK → ${fkByCol[col.name].to_table}.${fkByCol[col.name].to_column}`}
+                    >
+                      FK
+                    </span>
+                  )}
                   {sortCol === col.name && (
                     <span className="text-sky-400 text-[10px]">
                       {sortDir === "asc" ? "▲" : "▼"}
@@ -260,6 +290,8 @@ export function ResultGrid({
                 {orderedIndices.map((colIdx) => {
                   const cell = row[colIdx];
                   const w = colWidths[colIdx] ?? 160;
+                  const colName = columns[colIdx]?.name ?? "";
+                  const fk = fkByCol[colName];
                   const isEditing =
                     editingCell?.rowIdx === virtualRow.index && editingCell?.colIdx === colIdx;
                   const pending = getPendingEdit(virtualRow.index, colIdx);
@@ -291,41 +323,57 @@ export function ResultGrid({
                         );
                       }}
                       title={
-                        editable
+                        fk
+                          ? `FK → ${fk.to_table}.${fk.to_column} (Click ↗ or Right-click to jump)`
+                          : editable
                           ? "Double-click to edit, Right-click for options"
                           : "Right-click for options"
                       }
-                      className={`shrink-0 px-2.5 py-1 border-r border-zinc-800/70 truncate ${
+                      className={`group shrink-0 px-2.5 py-1 border-r border-zinc-800/70 flex items-center justify-between gap-1 ${
                         pending ? "bg-amber-500/15 text-amber-300" : ""
                       }`}
                     >
-                      {isEditing ? (
-                        <input
-                          autoFocus
-                          value={draftValue}
-                          onChange={(e) => setDraftValue(e.target.value)}
-                          onBlur={() => commitCellDraft(virtualRow.index, colIdx)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              commitCellDraft(virtualRow.index, colIdx);
-                            } else if (e.key === "Escape") {
-                              setEditingCell(null);
-                            }
+                      <div className="truncate flex-1">
+                        {isEditing ? (
+                          <input
+                            autoFocus
+                            value={draftValue}
+                            onChange={(e) => setDraftValue(e.target.value)}
+                            onBlur={() => commitCellDraft(virtualRow.index, colIdx)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                commitCellDraft(virtualRow.index, colIdx);
+                              } else if (e.key === "Escape") {
+                                setEditingCell(null);
+                              }
+                            }}
+                            className="w-full px-1 py-0 bg-zinc-950 border border-sky-500 rounded text-zinc-100 focus:outline-none"
+                          />
+                        ) : pending ? (
+                          <span>{pending.newValue}</span>
+                        ) : !cell || cell.type === "Null" ? (
+                          <span className="italic text-[11px] px-1 py-0.5 rounded bg-zinc-800 text-zinc-400">
+                            NULL
+                          </span>
+                        ) : cell.type === "Int" || cell.type === "Float" ? (
+                          <span className="tabular-nums text-amber-300">{cell.value}</span>
+                        ) : cell.type === "Bool" ? (
+                          <span className="text-sky-400">{String(cell.value)}</span>
+                        ) : (
+                          <span>{cell.value}</span>
+                        )}
+                      </div>
+                      {fk && cell && cell.type !== "Null" && !isEditing && !pending && onJumpForeignKey && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onJumpForeignKey(fk.to_table, fk.to_column, cell);
                           }}
-                          className="w-full px-1 py-0 bg-zinc-950 border border-sky-500 rounded text-zinc-100 focus:outline-none"
-                        />
-                      ) : pending ? (
-                        <span>{pending.newValue}</span>
-                      ) : !cell || cell.type === "Null" ? (
-                        <span className="italic text-[11px] px-1 py-0.5 rounded bg-zinc-800 text-zinc-400">
-                          NULL
-                        </span>
-                      ) : cell.type === "Int" || cell.type === "Float" ? (
-                        <span className="tabular-nums text-amber-300">{cell.value}</span>
-                      ) : cell.type === "Bool" ? (
-                        <span className="text-sky-400">{String(cell.value)}</span>
-                      ) : (
-                        <span>{cell.value}</span>
+                          className="opacity-0 group-hover:opacity-100 px-1 rounded bg-sky-500/20 hover:bg-sky-500/40 text-sky-300 text-[10px] shrink-0 cursor-pointer transition-opacity"
+                          title={`Jump to ${fk.to_table}.${fk.to_column} = ${formatCellText(cell)}`}
+                        >
+                          ↗
+                        </button>
                       )}
                     </div>
                   );
@@ -371,6 +419,24 @@ export function ResultGrid({
           >
             Copy Row as SQL INSERT
           </button>
+
+          {(() => {
+            const colName = columns[ctxMenu.colIdx]?.name ?? "";
+            const fk = fkByCol[colName];
+            const cell = rows[ctxMenu.rowIdx]?.[ctxMenu.colIdx];
+            if (!fk || !cell || cell.type === "Null" || !onJumpForeignKey) return null;
+            return (
+              <button
+                onClick={() => {
+                  onJumpForeignKey(fk.to_table, fk.to_column, cell);
+                  setCtxMenu(null);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-sky-500/20 text-sky-300 font-medium cursor-pointer"
+              >
+                Jump to {fk.to_table}.{fk.to_column} ↗
+              </button>
+            );
+          })()}
 
           <div className="my-1 border-t border-zinc-800" />
           <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-zinc-500">

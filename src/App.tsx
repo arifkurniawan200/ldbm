@@ -10,6 +10,7 @@ import {
   Database,
   Download,
   GitCompare,
+  HelpCircle,
   Moon,
   Network,
   PanelLeft,
@@ -37,8 +38,10 @@ import { HistoryModal } from "./components/HistoryModal";
 import { ImportCsvModal } from "./components/ImportCsvModal";
 import { MockDataModal } from "./components/MockDataModal";
 import { ResultChart } from "./components/ResultChart";
+import { ResultDiffView } from "./components/ResultDiffView";
 import { formatCellText, ResultGrid } from "./components/ResultGrid";
 import { SchemaDiffModal } from "./components/SchemaDiffModal";
+import { ShortcutModal } from "./components/ShortcutModal";
 import { SplashScreen } from "./components/SplashScreen";
 import { SqlEditor } from "./components/SqlEditor";
 import {
@@ -48,6 +51,7 @@ import {
   executeQueryStream,
   explainQuery,
   exportResultToFile,
+  getSchemaRelations,
   getTableColumns,
   getTableDdl,
   isPortableMode,
@@ -60,8 +64,10 @@ import {
   saveQuerySnippet,
 } from "./services/ipc";
 import type {
+  CellValue,
   ConnectionConfig,
   ExplainReport,
+  ForeignKeyRelation,
   PendingCellEdit,
   QueryTab,
   ScriptMessage,
@@ -160,7 +166,12 @@ export default function App() {
   const [isPortable, setIsPortable] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
   const [showSqlPreview, setShowSqlPreview] = useState(false);
-  const [resultViewTab, setResultViewTab] = useState<"results" | "messages" | "explain" | "chart">("results");
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [resultViewTab, setResultViewTab] = useState<"results" | "messages" | "explain" | "chart" | "diff">("results");
+  const [compareTabId, setCompareTabId] = useState<string | null>(null);
+  const [txMode, setTxMode] = useState<"auto" | "atomic" | "dryrun">("auto");
+  const [relations, setRelations] = useState<ForeignKeyRelation[]>([]);
+  const [jumpToLoc, setJumpToLoc] = useState<{ line: number; col: number; nonce: number } | null>(null);
   const [scriptMessages, setScriptMessages] = useState<ScriptMessage[]>([]);
   const [explainReport, setExplainReport] = useState<ExplainReport | null>(null);
   const [explaining, setExplaining] = useState(false);
@@ -185,6 +196,13 @@ export default function App() {
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
     [tabs, activeTabId]
   );
+
+  const errorLoc = useMemo(() => {
+    if (!activeTab.error) return null;
+    const m = activeTab.error.match(/Location:\s*Line\s+(\d+),\s*Col\s+(\d+)/i);
+    if (!m) return null;
+    return { line: Number(m[1]), col: Number(m[2]) };
+  }, [activeTab.error]);
 
   useEffect(() => {
     const sanitized = connections.map(({ password: _pw, ...rest }) => rest);
@@ -256,10 +274,23 @@ export default function App() {
         e.preventDefault();
         setShowSidebar(true);
         setTimeout(() => filterInputRef.current?.focus(), 20);
+      } else if (e.key === "F1") {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      } else if (
+        e.key === "?" &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLTextAreaElement) &&
+        !(e.target instanceof HTMLSelectElement) &&
+        !(e.target as HTMLElement | null)?.closest?.(".cm-editor")
+      ) {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
       } else if (e.key === "Escape") {
         setShowCmdPalette(false);
         setShowHistoryModal(false);
         setShowSqlPreview(false);
+        setShowShortcuts(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -280,6 +311,9 @@ export default function App() {
       map[t.name] = [];
     });
     setSchemaAutocomplete(map);
+    getSchemaRelations(config.id, firstSchema)
+      .then((rels) => setRelations(rels))
+      .catch(() => setRelations([]));
   };
 
   const handleConnect = async (config: ConnectionConfig) => {
@@ -389,8 +423,17 @@ export default function App() {
       return;
     }
 
-    const statements = splitSqlStatements(sqlToRun);
-    if (statements.length === 0) return;
+    const rawStatements = splitSqlStatements(sqlToRun);
+    if (rawStatements.length === 0) return;
+
+    const alreadyHasTx = /^\s*(BEGIN|START\s+TRANSACTION)\b/i.test(rawStatements[0]);
+    const beginStmt = activeConn?.kind === "mssql" ? "BEGIN TRANSACTION" : "BEGIN";
+    const statements =
+      txMode === "auto" || alreadyHasTx
+        ? rawStatements
+        : txMode === "atomic"
+        ? [beginStmt, ...rawStatements, "COMMIT"]
+        : [beginStmt, ...rawStatements, "ROLLBACK"];
 
     const targetTabId = activeTab.id;
     const queryId = crypto.randomUUID();
@@ -480,6 +523,61 @@ export default function App() {
   const handleCancelQuery = async () => {
     if (activeTab.activeQueryId) {
       await cancelQuery(activeTab.activeQueryId);
+    }
+  };
+
+  const handleJumpForeignKey = async (toTable: string, toColumn: string, value: CellValue) => {
+    if (!activeConnId) return;
+    const quoteIdent = (id: string) =>
+      activeConn?.kind === "mysql" ? `\`${id}\`` : activeConn?.kind === "mssql" ? `[${id}]` : `"${id}"`;
+    const lit =
+      value.type === "Int" || value.type === "Float"
+        ? String(value.value)
+        : value.type === "Bool"
+        ? value.value
+          ? "TRUE"
+          : "FALSE"
+        : `'${formatCellText(value).replace(/'/g, "''")}'`;
+    const qualified =
+      activeConn?.kind === "postgres" && activeSchema
+        ? `${quoteIdent(activeSchema)}.${quoteIdent(toTable)}`
+        : quoteIdent(toTable);
+    const sql =
+      activeConn?.kind === "mssql"
+        ? `SELECT TOP 100 * FROM ${qualified} WHERE ${quoteIdent(toColumn)} = ${lit};`
+        : `SELECT * FROM ${qualified} WHERE ${quoteIdent(toColumn)} = ${lit} LIMIT 100;`;
+
+    const newTab: QueryTab = {
+      ...createTab(tabs.length + 1, sql),
+      title: `${toTable} (FK)`,
+      sourceTable: toTable,
+      isRunning: true,
+    };
+    setTabs((prev) => [...prev, newTab]);
+    setActiveTabId(newTab.id);
+    setResultViewTab("results");
+
+    const queryId = crypto.randomUUID();
+    try {
+      await executeQueryStream(activeConnId, queryId, sql, 100, (chunk) => {
+        if (chunk.event === "Columns") {
+          updateTab(newTab.id, { columns: chunk.data.columns, rows: [] });
+        } else if (chunk.event === "Rows") {
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === newTab.id ? { ...t, rows: [...t.rows, ...chunk.data.rows] } : t
+            )
+          );
+        } else if (chunk.event === "Done") {
+          updateTab(newTab.id, {
+            isRunning: false,
+            elapsedMs: chunk.data.elapsed_ms,
+            affectedRows: chunk.data.affected_rows,
+          });
+        }
+      });
+    } catch (err) {
+      updateTab(newTab.id, { isRunning: false, error: String(err) });
     }
   };
 
@@ -788,6 +886,13 @@ export default function App() {
             <Command className="w-3 h-3" />
             <span>Command Palette</span>
             <span className="font-mono-code text-[10px] text-zinc-500">Ctrl+K</span>
+          </button>
+          <button
+            onClick={() => setShowShortcuts(true)}
+            className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            title="Keyboard Shortcuts (F1 or ?)"
+          >
+            <HelpCircle className="w-4 h-4" />
           </button>
           <button
             onClick={() => setShowInspector((v) => !v)}
@@ -1106,6 +1211,23 @@ export default function App() {
                   </button>
                 </>
               )}
+              <span>Tx:</span>
+              <select
+                value={txMode}
+                onChange={(e) => setTxMode(e.target.value as "auto" | "atomic" | "dryrun")}
+                className={`px-1.5 py-0.5 rounded bg-zinc-950 border ${
+                  txMode === "dryrun"
+                    ? "border-amber-500/50 text-amber-300"
+                    : txMode === "atomic"
+                    ? "border-sky-500/50 text-sky-300"
+                    : "border-zinc-800 text-zinc-200"
+                }`}
+                title="Transaction Mode: Auto-commit, Atomic Tx (BEGIN/COMMIT), or Dry Run (BEGIN/ROLLBACK)"
+              >
+                <option value="auto">Auto</option>
+                <option value="atomic">Atomic Tx</option>
+                <option value="dryrun">Dry Run (Rollback)</option>
+              </select>
               <span>Limit:</span>
               <select
                 value={limit}
@@ -1132,6 +1254,8 @@ export default function App() {
                 schemaTables={schemaAutocomplete}
                 defaultTable={queriedTables[0] ?? activeTab.sourceTable}
                 isDark={isDark}
+                errorLine={errorLoc?.line ?? null}
+                jumpToLocation={jumpToLoc}
               />
             </div>
 
@@ -1140,13 +1264,30 @@ export default function App() {
                 <div className="whitespace-pre-wrap leading-relaxed select-text flex-1">
                   {activeTab.error}
                 </div>
-                <button
-                  onClick={() => updateTab(activeTab.id, { error: null })}
-                  className="p-0.5 rounded hover:bg-red-500/20 text-red-400/80 hover:text-red-300 shrink-0"
-                  title="Dismiss error"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {errorLoc && (
+                    <button
+                      onClick={() =>
+                        setJumpToLoc({
+                          line: errorLoc.line,
+                          col: errorLoc.col,
+                          nonce: Date.now(),
+                        })
+                      }
+                      className="px-2 py-0.5 rounded bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-200 text-[11px] font-sans cursor-pointer"
+                      title={`Jump cursor to Line ${errorLoc.line}, Col ${errorLoc.col}`}
+                    >
+                      Jump to Line {errorLoc.line}:{errorLoc.col}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => updateTab(activeTab.id, { error: null })}
+                    className="p-0.5 rounded hover:bg-red-500/20 text-red-400/80 hover:text-red-300 shrink-0 cursor-pointer"
+                    title="Dismiss error"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1226,6 +1367,16 @@ export default function App() {
                 >
                   <BarChart3 className="w-3 h-3" /> Chart
                 </button>
+                <button
+                  onClick={() => setResultViewTab("diff")}
+                  className={`px-2.5 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+                    resultViewTab === "diff"
+                      ? "bg-zinc-800 text-emerald-400 font-medium"
+                      : "text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  <GitCompare className="w-3 h-3" /> Compare
+                </button>
               </div>
               {activeTab.sourceTable && resultViewTab === "results" && (
                 <form
@@ -1266,6 +1417,8 @@ export default function App() {
                   sortCol={sortCol}
                   sortDir={sortDir}
                   onSortColumn={activeTab.sourceTable ? handleSortColumn : undefined}
+                  foreignKeys={relations}
+                  onJumpForeignKey={handleJumpForeignKey}
                 />
               ) : resultViewTab === "messages" ? (
                 <div className="h-full overflow-y-auto p-3 space-y-1.5 text-xs font-mono-code">
@@ -1296,8 +1449,15 @@ export default function App() {
                 </div>
               ) : resultViewTab === "explain" ? (
                 <ExplainView report={explainReport} loading={explaining} />
-              ) : (
+              ) : resultViewTab === "chart" ? (
                 <ResultChart columns={activeTab.columns} rows={activeTab.rows} />
+              ) : (
+                <ResultDiffView
+                  activeTab={activeTab}
+                  otherTabs={tabs.filter((t) => t.id !== activeTab.id && t.columns.length > 0)}
+                  selectedOtherId={compareTabId}
+                  onSelectOtherId={setCompareTabId}
+                />
               )}
             </div>
           </div>
@@ -1678,6 +1838,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {showShortcuts && <ShortcutModal onClose={() => setShowShortcuts(false)} />}
     </div>
   );
 }
