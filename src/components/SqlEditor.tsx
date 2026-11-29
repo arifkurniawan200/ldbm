@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { EditorState, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -68,6 +68,8 @@ export function SqlEditor({
 }: SqlEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const sqlCompartmentRef = useRef(new Compartment());
+  const themeCompartmentRef = useRef(new Compartment());
   const onExecuteRef = useRef(onExecute);
   const onChangeRef = useRef(onChange);
   const onFormatRef = useRef(onFormat);
@@ -75,6 +77,14 @@ export function SqlEditor({
   onExecuteRef.current = onExecute;
   onChangeRef.current = onChange;
   onFormatRef.current = onFormat;
+
+  const buildSqlExtension = () =>
+    sql({
+      dialect: dialect === "postgres" ? PostgreSQL : dialect === "mysql" ? MySQL : SQLite,
+      schema: schemaTables,
+      defaultTable,
+      upperCaseKeywords: true,
+    });
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -108,12 +118,8 @@ export function SqlEditor({
       errorLineField,
       runShortcut,
       keymap.of([...defaultKeymap, ...historyKeymap]),
-      sql({
-        dialect: dialect === "postgres" ? PostgreSQL : dialect === "mysql" ? MySQL : SQLite,
-        schema: schemaTables,
-        defaultTable,
-        upperCaseKeywords: true,
-      }),
+      sqlCompartmentRef.current.of(buildSqlExtension()),
+      themeCompartmentRef.current.of(isDark ? oneDark : []),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
           onChangeRef.current(update.state.doc.toString());
@@ -133,10 +139,6 @@ export function SqlEditor({
       }),
     ];
 
-    if (isDark) {
-      extensions.push(oneDark);
-    }
-
     const state = EditorState.create({
       doc: value,
       extensions,
@@ -152,7 +154,23 @@ export function SqlEditor({
       view.destroy();
       viewRef.current = null;
     };
-  }, [dialect, isDark, defaultTable, JSON.stringify(schemaTables)]);
+  }, []);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: sqlCompartmentRef.current.reconfigure(buildSqlExtension()),
+    });
+  }, [dialect, defaultTable, JSON.stringify(schemaTables)]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: themeCompartmentRef.current.reconfigure(isDark ? oneDark : []),
+    });
+  }, [isDark]);
 
   useEffect(() => {
     const view = viewRef.current;
