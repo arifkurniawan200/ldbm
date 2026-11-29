@@ -23,6 +23,7 @@ thiserror = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 tokio-postgres = "0.7"
 mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"] }
+keyring = "3"
 uuid = { version = "1", features = ["v4"] }
 
 [profile.release]

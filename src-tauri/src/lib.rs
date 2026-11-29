@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod db;
 pub mod history;
+pub mod security;
 pub mod state;
 
 use history::HistoryStore;
@@ -29,6 +30,8 @@ pub fn run() {
             commands::list_query_history,
             commands::clear_query_history,
             commands::write_export_file,
+            commands::save_connection_secret,
+            commands::delete_connection_secret,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LDBM application");

@@ -6,6 +6,7 @@ import {
   Command,
   Database,
   Download,
+  Moon,
   PanelLeft,
   PanelRight,
   Play,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Search,
   Square,
+  Sun,
   Table2,
   Wand2,
   X,
@@ -29,6 +31,7 @@ import {
   getTableColumns,
   listSchemas,
   listTables,
+  saveConnectionSecret,
 } from "./services/ipc";
 import type { ConnectionConfig, PendingCellEdit, QueryTab, TableMeta } from "./types/db";
 
@@ -70,6 +73,9 @@ export default function App() {
   const [limit, setLimit] = useState<number>(1000);
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
 
+  const [isDark, setIsDark] = useState<boolean>(
+    () => localStorage.getItem("ldbm_theme") !== "light"
+  );
   const [showSidebar, setShowSidebar] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<"json" | "structure">("json");
@@ -92,8 +98,14 @@ export default function App() {
   );
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(connections));
+    const sanitized = connections.map(({ password: _pw, ...rest }) => rest);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
   }, [connections]);
+
+  useEffect(() => {
+    localStorage.setItem("ldbm_theme", isDark ? "dark" : "light");
+    document.documentElement.classList.toggle("dark", isDark);
+  }, [isDark]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -113,6 +125,7 @@ export default function App() {
       } else if (e.key === "Escape") {
         setShowCmdPalette(false);
         setShowHistoryModal(false);
+        setShowSqlPreview(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -141,7 +154,9 @@ export default function App() {
   };
 
   const handleSaveConnection = async (config: ConnectionConfig) => {
-    setConnections((prev) => [...prev, config]);
+    await saveConnectionSecret(config.id, config.password);
+    const { password: _pw, ...withoutPassword } = config;
+    setConnections((prev) => [...prev, withoutPassword]);
     setShowConnModal(false);
     await handleConnect(config);
   };
@@ -415,6 +430,13 @@ export default function App() {
 
         <div className="flex items-center gap-2">
           <button
+            onClick={() => setIsDark((v) => !v)}
+            className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            title="Toggle Dark/Light Theme"
+          >
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+          <button
             onClick={() => setShowCmdPalette(true)}
             className="px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-zinc-200 flex items-center gap-1.5 cursor-pointer"
           >
@@ -658,6 +680,7 @@ export default function App() {
                 onFormat={handleFormatSql}
                 dialect={activeConn?.kind ?? "sqlite"}
                 schemaTables={schemaAutocomplete}
+                isDark={isDark}
               />
             </div>
 

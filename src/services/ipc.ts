@@ -141,3 +141,24 @@ export async function exportResultToFile(
   await invoke("write_export_file", { path, content });
   return true;
 }
+
+export async function saveConnectionSecret(
+  connectionId: string,
+  password?: string
+): Promise<void> {
+  if (!isTauriRuntime() || !password) return;
+  try {
+    await invoke("save_connection_secret", { connectionId, password });
+  } catch {
+    // Fallback gracefully if OS keyring is unavailable
+  }
+}
+
+export async function deleteConnectionSecret(connectionId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke("delete_connection_secret", { connectionId });
+  } catch {
+    // Ignore keyring errors on delete
+  }
+}

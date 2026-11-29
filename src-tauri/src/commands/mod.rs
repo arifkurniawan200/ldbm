@@ -8,11 +8,23 @@ use tauri::{ipc::Channel, State};
 
 use crate::db::{ColumnMeta, ConnectionConfig, DbError, QueryChunk, ServerInfo, TableMeta};
 use crate::history::HistoryEntry;
+use crate::security;
 use crate::state::AppState;
+
+fn with_stored_secret(mut config: ConnectionConfig) -> ConnectionConfig {
+    let missing = config.password.as_deref().unwrap_or("").is_empty();
+    if missing {
+        if let Some(secret) = security::get_secret(&config.id) {
+            config.password = Some(secret);
+        }
+    }
+    config
+}
 
 #[tauri::command]
 pub async fn test_connection(config: ConnectionConfig) -> Result<ServerInfo, DbError> {
-    let engine = AppState::build_engine(&config);
+    let resolved = with_stored_secret(config);
+    let engine = AppState::build_engine(&resolved);
     engine.test_connection().await
 }
 
@@ -21,18 +33,19 @@ pub async fn connect_db(
     state: State<'_, AppState>,
     config: ConnectionConfig,
 ) -> Result<ServerInfo, DbError> {
-    let engine = AppState::build_engine(&config);
+    let resolved = with_stored_secret(config);
+    let engine = AppState::build_engine(&resolved);
     let info = engine.test_connection().await?;
     state
         .connections
         .write()
         .await
-        .insert(config.id.clone(), engine);
+        .insert(resolved.id.clone(), engine);
     state
         .connection_names
         .write()
         .await
-        .insert(config.id, config.name);
+        .insert(resolved.id, resolved.name);
     Ok(info)
 }
 
@@ -182,4 +195,17 @@ pub async fn write_export_file(path: String, content: String) -> Result<(), DbEr
     tokio::fs::write(path, content)
         .await
         .map_err(|e| DbError::Query(format!("Export failed: {}", e)))
+}
+
+#[tauri::command]
+pub async fn save_connection_secret(
+    connection_id: String,
+    password: String,
+) -> Result<(), DbError> {
+    security::save_secret(&connection_id, &password).map_err(DbError::Connection)
+}
+
+#[tauri::command]
+pub async fn delete_connection_secret(connection_id: String) -> Result<(), DbError> {
+    security::delete_secret(&connection_id).map_err(DbError::Connection)
 }
