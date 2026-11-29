@@ -36,6 +36,9 @@ pub fn run() {
             commands::write_export_file,
             commands::save_connection_secret,
             commands::delete_connection_secret,
+            commands::save_query_snippet,
+            commands::list_query_snippets,
+            commands::delete_query_snippet,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LDBM application");

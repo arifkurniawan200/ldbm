@@ -9,6 +9,7 @@ import type {
   HistoryEntry,
   IndexMeta,
   QueryChunk,
+  SavedQuery,
   ServerInfo,
   TableMeta,
 } from "../types/db";
@@ -187,7 +188,7 @@ export async function clearQueryHistory(): Promise<void> {
 
 export async function exportResultToFile(
   defaultFilename: string,
-  extension: "csv" | "json",
+  extension: "csv" | "json" | "sql" | "md",
   content: string
 ): Promise<boolean> {
   if (!isTauriRuntime()) {
@@ -208,6 +209,21 @@ export async function exportResultToFile(
   if (!path) return false;
   await invoke("write_export_file", { path, content });
   return true;
+}
+
+export async function saveQuerySnippet(title: string, sql: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("save_query_snippet", { title, sql });
+}
+
+export async function listQuerySnippets(): Promise<SavedQuery[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<SavedQuery[]>("list_query_snippets");
+}
+
+export async function deleteQuerySnippet(id: number): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("delete_query_snippet", { id });
 }
 
 export async function saveConnectionSecret(

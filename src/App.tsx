@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { format as formatSql } from "sql-formatter";
 import {
   BarChart3,
+  BookmarkPlus,
   ChevronRight,
   Clock,
   Command,
   Copy,
   Database,
   Download,
+  GitCompare,
   Moon,
   Network,
   PanelLeft,
@@ -29,6 +31,7 @@ import { ExplainView } from "./components/ExplainView";
 import { HistoryModal } from "./components/HistoryModal";
 import { ResultChart } from "./components/ResultChart";
 import { formatCellText, ResultGrid } from "./components/ResultGrid";
+import { SchemaDiffModal } from "./components/SchemaDiffModal";
 import { SplashScreen } from "./components/SplashScreen";
 import { SqlEditor } from "./components/SqlEditor";
 import {
@@ -43,6 +46,7 @@ import {
   listSchemas,
   listTables,
   saveConnectionSecret,
+  saveQuerySnippet,
 } from "./services/ipc";
 import type {
   ConnectionConfig,
@@ -100,11 +104,20 @@ export default function App() {
   const [showConnModal, setShowConnModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showErdModal, setShowErdModal] = useState(false);
+  const [showSchemaDiff, setShowSchemaDiff] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
   const [showSqlPreview, setShowSqlPreview] = useState(false);
   const [resultViewTab, setResultViewTab] = useState<"results" | "explain" | "chart">("results");
   const [explainReport, setExplainReport] = useState<ExplainReport | null>(null);
   const [explaining, setExplaining] = useState(false);
+  const [whereFilter, setWhereFilter] = useState("");
+  const [sortCol, setSortCol] = useState<string | null>(null);
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [paramPrompt, setParamPrompt] = useState<{
+    sql: string;
+    params: string[];
+    values: Record<string, string>;
+  } | null>(null);
   const [pendingEdits, setPendingEdits] = useState<PendingCellEdit[]>([]);
   const [cmdSearch, setCmdSearch] = useState("");
   const filterInputRef = useRef<HTMLInputElement>(null);
@@ -209,10 +222,24 @@ export default function App() {
     }
   };
 
-  const handleRunSql = async (sqlToRun: string) => {
+  const handleRunSql = async (sqlToRun: string, skipParams = false) => {
     if (!activeConnId) {
       updateTab(activeTab.id, { error: "No active connection. Add or select a connection first." });
       return;
+    }
+
+    if (!skipParams) {
+      const stripped = sqlToRun.replace(/'[^']*'/g, "").replace(/::[a-zA-Z_]+/g, "");
+      const matches = Array.from(stripped.matchAll(/(^|[^:]):([a-zA-Z_][a-zA-Z0-9_]*)/g)).map(
+        (m) => m[2]
+      );
+      const uniqueParams = Array.from(new Set(matches));
+      if (uniqueParams.length > 0) {
+        const initVals: Record<string, string> = {};
+        uniqueParams.forEach((p) => (initVals[p] = ""));
+        setParamPrompt({ sql: sqlToRun, params: uniqueParams, values: initVals });
+        return;
+      }
     }
 
     if (
@@ -297,8 +324,15 @@ export default function App() {
     }
   };
 
-  const handleExport = async (formatType: "csv" | "json") => {
+  const handleSaveSnippet = async () => {
+    const title = window.prompt("Save SQL snippet as:", activeTab.title.replace(/\.sql$/, ""));
+    if (!title || !title.trim()) return;
+    await saveQuerySnippet(title.trim(), activeTab.sql);
+  };
+
+  const handleExport = async (formatType: "csv" | "json" | "sql" | "md") => {
     if (activeTab.columns.length === 0) return;
+    const baseName = activeTab.title.replace(/\.sql$/, "");
     if (formatType === "csv") {
       const escapeCsv = (val: string) =>
         /[",\n]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val;
@@ -310,8 +344,8 @@ export default function App() {
             .join(",")
         )
         .join("\n");
-      await exportResultToFile(`${activeTab.title.replace(/\.sql$/, "")}.csv`, "csv", `${header}\n${body}`);
-    } else {
+      await exportResultToFile(`${baseName}.csv`, "csv", `${header}\n${body}`);
+    } else if (formatType === "json") {
       const data = activeTab.rows.map((row) => {
         const obj: Record<string, string | number | boolean | null> = {};
         activeTab.columns.forEach((col, i) => {
@@ -323,17 +357,60 @@ export default function App() {
         });
         return obj;
       });
-      await exportResultToFile(
-        `${activeTab.title.replace(/\.sql$/, "")}.json`,
-        "json",
-        JSON.stringify(data, null, 2)
-      );
+      await exportResultToFile(`${baseName}.json`, "json", JSON.stringify(data, null, 2));
+    } else if (formatType === "sql") {
+      const q = activeConn?.kind === "mysql" ? "`" : '"';
+      const tbl = activeTab.sourceTable || baseName;
+      const colsStr = activeTab.columns.map((c) => `${q}${c.name}${q}`).join(", ");
+      const stmts = activeTab.rows.map((row) => {
+        const vals = row
+          .map((cell) => {
+            if (cell.type === "Null") return "NULL";
+            if (cell.type === "Int" || cell.type === "Float" || cell.type === "Bool")
+              return String(cell.value);
+            return `'${formatCellText(cell).replace(/'/g, "''")}'`;
+          })
+          .join(", ");
+        return `INSERT INTO ${q}${tbl}${q} (${colsStr}) VALUES (${vals});`;
+      });
+      await exportResultToFile(`${baseName}.sql`, "sql", stmts.join("\n"));
+    } else {
+      const header = `| ${activeTab.columns.map((c) => c.name).join(" | ")} |`;
+      const sep = `| ${activeTab.columns.map(() => "---").join(" | ")} |`;
+      const body = activeTab.rows
+        .map(
+          (row) =>
+            `| ${row
+              .map((cell) => (cell.type === "Null" ? "_NULL_" : formatCellText(cell).replace(/\|/g, "\\|")))
+              .join(" | ")} |`
+        )
+        .join("\n");
+      await exportResultToFile(`${baseName}.md`, "md", `${header}\n${sep}\n${body}`);
     }
+  };
+
+  const buildTableSelectSql = (
+    tableName: string,
+    filterClause: string,
+    orderCol: string | null,
+    orderDir: "asc" | "desc"
+  ) => {
+    const q = activeConn?.kind === "mysql" ? "`" : '"';
+    const tableRef =
+      activeConn?.kind === "sqlite"
+        ? `${q}${tableName}${q}`
+        : `${q}${activeSchema}${q}.${q}${tableName}${q}`;
+    const wherePart = filterClause.trim() ? ` WHERE ${filterClause.trim()}` : "";
+    const orderPart = orderCol ? ` ORDER BY ${q}${orderCol}${q} ${orderDir.toUpperCase()}` : "";
+    return `SELECT * FROM ${tableRef}${wherePart}${orderPart} LIMIT ${limit};`;
   };
 
   const handleOpenTable = async (tableName: string) => {
     if (!activeConnId) return;
     setPendingEdits([]);
+    setWhereFilter("");
+    setSortCol(null);
+    setResultViewTab("results");
     const [cols, indexes, ddl] = await Promise.all([
       getTableColumns(activeConnId, activeSchema, tableName),
       listIndexes(activeConnId, activeSchema, tableName).catch(() => []),
@@ -343,12 +420,7 @@ export default function App() {
       ...prev,
       [tableName]: cols.map((c) => c.name),
     }));
-    const sql =
-      activeConn?.kind === "postgres"
-        ? `SELECT * FROM "${activeSchema}"."${tableName}" LIMIT ${limit};`
-        : activeConn?.kind === "mysql"
-        ? `SELECT * FROM \`${activeSchema}\`.\`${tableName}\` LIMIT ${limit};`
-        : `SELECT * FROM "${tableName}" LIMIT ${limit};`;
+    const sql = buildTableSelectSql(tableName, "", null, "asc");
     updateTab(activeTab.id, {
       sql,
       title: tableName,
@@ -357,7 +429,23 @@ export default function App() {
       tableIndexes: indexes,
       tableDdl: ddl,
     });
-    await handleRunSql(sql);
+    await handleRunSql(sql, true);
+  };
+
+  const handleApplyTableFilter = async (nextFilter = whereFilter, nextSortCol = sortCol, nextSortDir = sortDir) => {
+    if (!activeTab.sourceTable) return;
+    const sql = buildTableSelectSql(activeTab.sourceTable, nextFilter, nextSortCol, nextSortDir);
+    updateTab(activeTab.id, { sql });
+    await handleRunSql(sql, true);
+  };
+
+  const handleSortColumn = async (colName: string) => {
+    if (!activeTab.sourceTable) return;
+    const nextDir: "asc" | "desc" =
+      sortCol === colName && sortDir === "asc" ? "desc" : "asc";
+    setSortCol(colName);
+    setSortDir(nextDir);
+    await handleApplyTableFilter(whereFilter, colName, nextDir);
   };
 
   const handleStageEdit = (edit: PendingCellEdit) => {
@@ -472,6 +560,16 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          {connections.length >= 2 && (
+            <button
+              onClick={() => setShowSchemaDiff(true)}
+              className="px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 hover:text-sky-400 flex items-center gap-1 cursor-pointer"
+              title="Compare Schemas between Connections"
+            >
+              <GitCompare className="w-3.5 h-3.5" />
+              <span>Schema Diff</span>
+            </button>
+          )}
           <button
             onClick={() => setIsDark((v) => !v)}
             className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
@@ -689,9 +787,16 @@ export default function App() {
               <button
                 onClick={() => setShowHistoryModal(true)}
                 className="px-2 py-1 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
-                title="Query History"
+                title="Query History & Saved Snippets"
               >
                 <Clock className="w-3 h-3" /> History
+              </button>
+              <button
+                onClick={handleSaveSnippet}
+                className="px-2 py-1 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
+                title="Save SQL Snippet"
+              >
+                <BookmarkPlus className="w-3 h-3" /> Save
               </button>
               {activeTab.elapsedMs !== null && (
                 <span className="font-mono-code text-zinc-400 ml-1">
@@ -699,7 +804,7 @@ export default function App() {
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 text-zinc-400">
+            <div className="flex items-center gap-1.5 text-zinc-400">
               {activeTab.columns.length > 0 && (
                 <>
                   <button
@@ -713,6 +818,18 @@ export default function App() {
                     className="px-2 py-0.5 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
                   >
                     <Download className="w-3 h-3" /> JSON
+                  </button>
+                  <button
+                    onClick={() => handleExport("sql")}
+                    className="px-2 py-0.5 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" /> SQL
+                  </button>
+                  <button
+                    onClick={() => handleExport("md")}
+                    className="px-2 py-0.5 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" /> MD
                   </button>
                 </>
               )}
@@ -784,37 +901,62 @@ export default function App() {
               </div>
             )}
 
-            <div className="px-3 py-1 border-b border-zinc-800 bg-zinc-900/30 flex items-center gap-1 text-xs shrink-0">
-              <button
-                onClick={() => setResultViewTab("results")}
-                className={`px-2.5 py-0.5 rounded cursor-pointer ${
-                  resultViewTab === "results"
-                    ? "bg-zinc-800 text-zinc-100 font-medium"
-                    : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                Results
-              </button>
-              <button
-                onClick={() => setResultViewTab("explain")}
-                className={`px-2.5 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
-                  resultViewTab === "explain"
-                    ? "bg-zinc-800 text-amber-300 font-medium"
-                    : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                <Zap className="w-3 h-3" /> Explain
-              </button>
-              <button
-                onClick={() => setResultViewTab("chart")}
-                className={`px-2.5 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
-                  resultViewTab === "chart"
-                    ? "bg-zinc-800 text-sky-400 font-medium"
-                    : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                <BarChart3 className="w-3 h-3" /> Chart
-              </button>
+            <div className="px-3 py-1 border-b border-zinc-800 bg-zinc-900/30 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => setResultViewTab("results")}
+                  className={`px-2.5 py-0.5 rounded cursor-pointer ${
+                    resultViewTab === "results"
+                      ? "bg-zinc-800 text-zinc-100 font-medium"
+                      : "text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  Results
+                </button>
+                <button
+                  onClick={() => setResultViewTab("explain")}
+                  className={`px-2.5 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+                    resultViewTab === "explain"
+                      ? "bg-zinc-800 text-amber-300 font-medium"
+                      : "text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  <Zap className="w-3 h-3" /> Explain
+                </button>
+                <button
+                  onClick={() => setResultViewTab("chart")}
+                  className={`px-2.5 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+                    resultViewTab === "chart"
+                      ? "bg-zinc-800 text-sky-400 font-medium"
+                      : "text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  <BarChart3 className="w-3 h-3" /> Chart
+                </button>
+              </div>
+              {activeTab.sourceTable && resultViewTab === "results" && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleApplyTableFilter();
+                  }}
+                  className="flex items-center gap-1.5 flex-1 max-w-md"
+                >
+                  <span className="font-mono-code text-[11px] text-zinc-500">WHERE</span>
+                  <input
+                    value={whereFilter}
+                    onChange={(e) => setWhereFilter(e.target.value)}
+                    placeholder="e.g. id > 10 AND status = 'active'"
+                    className="flex-1 px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 font-mono-code text-[11px] text-zinc-200 focus:outline-none focus:border-sky-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                  >
+                    Filter
+                  </button>
+                </form>
+              )}
             </div>
 
             <div className="flex-1 min-h-0">
@@ -827,6 +969,9 @@ export default function App() {
                   editable={Boolean(activeTab.sourceTable)}
                   pendingEdits={pendingEdits}
                   onStageEdit={handleStageEdit}
+                  sortCol={sortCol}
+                  sortDir={sortDir}
+                  onSortColumn={activeTab.sourceTable ? handleSortColumn : undefined}
                 />
               ) : resultViewTab === "explain" ? (
                 <ExplainView report={explainReport} loading={explaining} />
@@ -1012,6 +1157,74 @@ export default function App() {
           onClose={() => setShowErdModal(false)}
           onOpenTable={handleOpenTable}
         />
+      )}
+
+      {showSchemaDiff && (
+        <SchemaDiffModal
+          connections={connections}
+          onClose={() => setShowSchemaDiff(false)}
+          onOpenSql={(sql) => handleNewTab(sql)}
+        />
+      )}
+
+      {paramPrompt && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setParamPrompt(null)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              let resolved = paramPrompt.sql;
+              for (const p of paramPrompt.params) {
+                const raw = paramPrompt.values[p] ?? "";
+                const replacement = /^-?\d+(\.\d+)?$/.test(raw)
+                  ? raw
+                  : `'${raw.replace(/'/g, "''")}'`;
+                resolved = resolved.replace(new RegExp(`:${p}\\b`, "g"), replacement);
+              }
+              setParamPrompt(null);
+              await handleRunSql(resolved, true);
+            }}
+            className="w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl p-4 space-y-3 text-xs"
+          >
+            <div className="font-semibold text-sm">Query Parameters</div>
+            {paramPrompt.params.map((p) => (
+              <div key={p}>
+                <label className="block font-mono-code text-sky-400 mb-1">:{p}</label>
+                <input
+                  autoFocus={p === paramPrompt.params[0]}
+                  value={paramPrompt.values[p] ?? ""}
+                  onChange={(e) =>
+                    setParamPrompt((prev) =>
+                      prev
+                        ? { ...prev, values: { ...prev.values, [p]: e.target.value } }
+                        : null
+                    )
+                  }
+                  className="w-full px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 focus:outline-none focus:border-sky-500"
+                  placeholder={`Value for :${p}`}
+                />
+              </div>
+            ))}
+            <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setParamPrompt(null)}
+                className="px-3 py-1 rounded border border-zinc-700 hover:bg-zinc-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-3 py-1 rounded bg-sky-500 text-zinc-950 font-semibold hover:bg-sky-400 cursor-pointer"
+              >
+                Execute
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {showSqlPreview && (

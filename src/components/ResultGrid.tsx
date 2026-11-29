@@ -10,6 +10,9 @@ interface ResultGridProps {
   editable?: boolean;
   pendingEdits?: PendingCellEdit[];
   onStageEdit?: (edit: PendingCellEdit) => void;
+  sortCol?: string | null;
+  sortDir?: "asc" | "desc";
+  onSortColumn?: (colName: string) => void;
 }
 
 export function formatCellText(cell: CellValue): string {
@@ -35,6 +38,9 @@ export function ResultGrid({
   editable = false,
   pendingEdits = [],
   onStageEdit,
+  sortCol = null,
+  sortDir = "asc",
+  onSortColumn,
 }: ResultGridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [editingCell, setEditingCell] = useState<{ rowIdx: number; colIdx: number } | null>(null);
@@ -81,10 +87,20 @@ export function ResultGrid({
           {columns.map((col, idx) => (
             <div
               key={`${col.name}-${idx}`}
-              className="w-40 shrink-0 px-2.5 py-1.5 border-r border-zinc-800 truncate flex items-center justify-between gap-1"
+              onClick={() => onSortColumn?.(col.name)}
+              className={`w-40 shrink-0 px-2.5 py-1.5 border-r border-zinc-800 truncate flex items-center justify-between gap-1 ${
+                onSortColumn ? "cursor-pointer hover:bg-zinc-800/70" : ""
+              }`}
               title={`${col.name} (${col.data_type})`}
             >
-              <span className="truncate">{col.name}</span>
+              <span className="truncate flex items-center gap-1">
+                {col.name}
+                {sortCol === col.name && (
+                  <span className="text-sky-400 text-[10px]">
+                    {sortDir === "asc" ? "▲" : "▼"}
+                  </span>
+                )}
+              </span>
               <span className="text-[10px] font-normal text-zinc-500 shrink-0">
                 {col.data_type}
               </span>

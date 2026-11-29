@@ -110,3 +110,10 @@ export interface HistoryEntry {
   row_count: number | null;
   executed_at: string;
 }
+
+export interface SavedQuery {
+  id: number;
+  title: string;
+  sql: string;
+  created_at: string;
+}

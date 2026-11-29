@@ -10,7 +10,7 @@ use crate::db::{
     ColumnMeta, ConnectionConfig, DbError, ExplainReport, ForeignKeyRelation, IndexMeta,
     QueryChunk, ServerInfo, TableMeta,
 };
-use crate::history::HistoryEntry;
+use crate::history::{HistoryEntry, SavedQuery};
 use crate::security;
 use crate::state::AppState;
 
@@ -277,4 +277,32 @@ pub async fn save_connection_secret(
 #[tauri::command]
 pub async fn delete_connection_secret(connection_id: String) -> Result<(), DbError> {
     security::delete_secret(&connection_id).map_err(DbError::Connection)
+}
+
+#[tauri::command]
+pub async fn save_query_snippet(
+    state: State<'_, AppState>,
+    title: String,
+    sql: String,
+) -> Result<(), DbError> {
+    if let Some(history) = &state.history {
+        history.save_snippet(&title, &sql).map_err(DbError::Query)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_query_snippets(state: State<'_, AppState>) -> Result<Vec<SavedQuery>, DbError> {
+    let Some(history) = &state.history else {
+        return Ok(vec![]);
+    };
+    history.list_snippets().map_err(DbError::Query)
+}
+
+#[tauri::command]
+pub async fn delete_query_snippet(state: State<'_, AppState>, id: i64) -> Result<(), DbError> {
+    if let Some(history) = &state.history {
+        history.delete_snippet(id).map_err(DbError::Query)?;
+    }
+    Ok(())
 }
