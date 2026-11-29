@@ -21,7 +21,7 @@ tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
 thiserror = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
-tokio-postgres = "0.7"
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 mysql_async = { version = "0.34", default-features = false, features = ["default-rustls"] }
 keyring = "3"
 uuid = { version = "1", features = ["v4"] }

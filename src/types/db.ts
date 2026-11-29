@@ -39,6 +39,32 @@ export interface IndexMeta {
   index_type: string;
 }
 
+export interface ForeignKeyRelation {
+  from_table: string;
+  from_column: string;
+  to_table: string;
+  to_column: string;
+}
+
+export interface ExplainNode {
+  id: string;
+  node_type: string;
+  relation: string | null;
+  detail: string;
+  cost: number | null;
+  actual_time_ms: number | null;
+  rows: number | null;
+  is_seq_scan: boolean;
+  children: ExplainNode[];
+}
+
+export interface ExplainReport {
+  dialect: string;
+  nodes: ExplainNode[];
+  suggestions: string[];
+  raw_output: string;
+}
+
 export type CellValue =
   | { type: "Null" }
   | { type: "Bool"; value: boolean }

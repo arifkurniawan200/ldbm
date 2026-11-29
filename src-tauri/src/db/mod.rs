@@ -90,6 +90,35 @@ pub struct IndexMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForeignKeyRelation {
+    pub from_table: String,
+    pub from_column: String,
+    pub to_table: String,
+    pub to_column: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplainNode {
+    pub id: String,
+    pub node_type: String,
+    pub relation: Option<String>,
+    pub detail: String,
+    pub cost: Option<f64>,
+    pub actual_time_ms: Option<f64>,
+    pub rows: Option<i64>,
+    pub is_seq_scan: bool,
+    pub children: Vec<ExplainNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplainReport {
+    pub dialect: String,
+    pub nodes: Vec<ExplainNode>,
+    pub suggestions: Vec<String>,
+    pub raw_output: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value")]
 pub enum CellValue {
     Null,
@@ -124,6 +153,8 @@ pub trait DatabaseEngine: Send + Sync {
     async fn get_table_columns(&self, schema: &str, table: &str) -> Result<Vec<ColumnMeta>, DbError>;
     async fn list_indexes(&self, schema: &str, table: &str) -> Result<Vec<IndexMeta>, DbError>;
     async fn get_table_ddl(&self, schema: &str, table: &str) -> Result<String, DbError>;
+    async fn get_schema_relations(&self, schema: &str) -> Result<Vec<ForeignKeyRelation>, DbError>;
+    async fn explain_query(&self, sql: &str) -> Result<ExplainReport, DbError>;
     async fn execute_query_stream(
         &self,
         sql: &str,

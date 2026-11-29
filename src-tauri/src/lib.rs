@@ -27,6 +27,8 @@ pub fn run() {
             commands::get_table_columns,
             commands::list_indexes,
             commands::get_table_ddl,
+            commands::get_schema_relations,
+            commands::explain_query,
             commands::execute_query,
             commands::cancel_query,
             commands::list_query_history,

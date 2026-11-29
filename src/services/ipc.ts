@@ -4,6 +4,8 @@ import type {
   CellValue,
   ColumnMeta,
   ConnectionConfig,
+  ExplainReport,
+  ForeignKeyRelation,
   HistoryEntry,
   IndexMeta,
   QueryChunk,
@@ -88,6 +90,46 @@ export async function getTableDdl(
     return `CREATE TABLE "${schema}"."${table}" (\n  "id" int8 NOT NULL,\n  "email" varchar NOT NULL,\n  PRIMARY KEY ("id")\n);`;
   }
   return invoke<string>("get_table_ddl", { connectionId, schema, table });
+}
+
+export async function getSchemaRelations(
+  connectionId: string,
+  schema: string
+): Promise<ForeignKeyRelation[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { from_table: "orders", from_column: "user_id", to_table: "users", to_column: "id" },
+      { from_table: "payments", from_column: "order_id", to_table: "orders", to_column: "id" },
+    ];
+  }
+  return invoke<ForeignKeyRelation[]>("get_schema_relations", { connectionId, schema });
+}
+
+export async function explainQuery(
+  connectionId: string,
+  sql: string
+): Promise<ExplainReport> {
+  if (!isTauriRuntime()) {
+    return {
+      dialect: "postgres",
+      nodes: [
+        {
+          id: "pg-1",
+          node_type: "Seq Scan",
+          relation: "users",
+          detail: "Filter: (status = 'active')",
+          cost: 124.5,
+          actual_time_ms: 4.2,
+          rows: 1200,
+          is_seq_scan: true,
+          children: [],
+        },
+      ],
+      suggestions: ["Seq Scan on 'users' (1200 rows) — consider adding an index for Filter: (status = 'active')"],
+      raw_output: "[]",
+    };
+  }
+  return invoke<ExplainReport>("explain_query", { connectionId, sql });
 }
 
 export async function executeQueryStream(

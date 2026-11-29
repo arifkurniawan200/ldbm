@@ -9,8 +9,8 @@ use mysql_async::{prelude::*, OptsBuilder, Pool, Value};
 use tauri::ipc::Channel;
 
 use super::{
-    CellValue, ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, IndexMeta, QueryChunk,
-    ServerInfo, TableMeta,
+    CellValue, ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, ExplainNode, ExplainReport,
+    ForeignKeyRelation, IndexMeta, QueryChunk, ServerInfo, TableMeta,
 };
 
 pub struct MysqlEngine {
@@ -206,6 +206,114 @@ impl DatabaseEngine for MysqlEngine {
         Ok(row
             .map(|(_, ddl)| format!("{};", ddl.trim_end_matches(';')))
             .unwrap_or_default())
+    }
+
+    async fn get_schema_relations(&self, schema: &str) -> Result<Vec<ForeignKeyRelation>, DbError> {
+        let mut conn = self
+            .pool
+            .get_conn()
+            .await
+            .map_err(|e| DbError::Connection(e.to_string()))?;
+
+        let rows: Vec<(String, String, String, String)> = conn
+            .exec(
+                "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+                 FROM information_schema.KEY_COLUMN_USAGE
+                 WHERE TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME IS NOT NULL",
+                (schema,),
+            )
+            .await
+            .map_err(|e| DbError::Query(e.to_string()))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(from_table, from_column, to_table, to_column)| ForeignKeyRelation {
+                from_table,
+                from_column,
+                to_table,
+                to_column,
+            })
+            .collect())
+    }
+
+    async fn explain_query(&self, sql: &str) -> Result<ExplainReport, DbError> {
+        let mut conn = self
+            .pool
+            .get_conn()
+            .await
+            .map_err(|e| DbError::Connection(e.to_string()))?;
+        let explain_sql = format!("EXPLAIN FORMAT=JSON {}", sql.trim().trim_end_matches(';'));
+        let raw_output: String = conn
+            .query_first(explain_sql)
+            .await
+            .map_err(|e| DbError::Query(e.to_string()))?
+            .unwrap_or_default();
+
+        let mut nodes = Vec::new();
+        let mut suggestions = Vec::new();
+
+        if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(&raw_output) {
+            fn collect_mysql_tables(
+                v: &serde_json::Value,
+                nodes: &mut Vec<ExplainNode>,
+                suggestions: &mut Vec<String>,
+            ) {
+                if let Some(obj) = v.as_object() {
+                    if let Some(tbl) = obj.get("table").and_then(|t| t.as_object()) {
+                        let name = tbl
+                            .get("table_name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("table")
+                            .to_string();
+                        let access = tbl
+                            .get("access_type")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("unknown")
+                            .to_string();
+                        let rows = tbl
+                            .get("rows_examined_per_scan")
+                            .and_then(|x| x.as_i64());
+                        let is_seq = access == "ALL";
+                        if is_seq {
+                            suggestions.push(format!(
+                                "Full table scan (access_type: ALL) on '{}' — consider adding an index.",
+                                name
+                            ));
+                        }
+                        nodes.push(ExplainNode {
+                            id: format!("mysql-{}", nodes.len() + 1),
+                            node_type: format!("Access: {}", access),
+                            relation: Some(name),
+                            detail: tbl
+                                .get("attached_condition")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            cost: None,
+                            actual_time_ms: None,
+                            rows,
+                            is_seq_scan: is_seq,
+                            children: vec![],
+                        });
+                    }
+                    for val in obj.values() {
+                        collect_mysql_tables(val, nodes, suggestions);
+                    }
+                } else if let Some(arr) = v.as_array() {
+                    for item in arr {
+                        collect_mysql_tables(item, nodes, suggestions);
+                    }
+                }
+            }
+            collect_mysql_tables(&json_val, &mut nodes, &mut suggestions);
+        }
+
+        Ok(ExplainReport {
+            dialect: "mysql".into(),
+            nodes,
+            suggestions,
+            raw_output,
+        })
     }
 
     async fn execute_query_stream(

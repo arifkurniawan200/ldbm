@@ -10,8 +10,8 @@ use tokio::sync::Mutex;
 use tokio_postgres::{types::Type, Client, NoTls};
 
 use super::{
-    CellValue, ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, IndexMeta, QueryChunk,
-    ServerInfo, TableMeta,
+    CellValue, ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, ExplainNode, ExplainReport,
+    ForeignKeyRelation, IndexMeta, QueryChunk, ServerInfo, TableMeta,
 };
 
 pub struct PostgresEngine {
@@ -243,6 +243,140 @@ impl DatabaseEngine for PostgresEngine {
         }
 
         Ok(ddl)
+    }
+
+    async fn get_schema_relations(&self, schema: &str) -> Result<Vec<ForeignKeyRelation>, DbError> {
+        let client = self.get_client().await?;
+        let rows = client
+            .query(
+                "SELECT tc.table_name AS from_table,
+                        kcu.column_name AS from_column,
+                        ccu.table_name AS to_table,
+                        ccu.column_name AS to_column
+                 FROM information_schema.table_constraints AS tc
+                 JOIN information_schema.key_column_usage AS kcu
+                   ON tc.constraint_name = kcu.constraint_name
+                  AND tc.table_schema = kcu.table_schema
+                 JOIN information_schema.constraint_column_usage AS ccu
+                   ON ccu.constraint_name = tc.constraint_name
+                  AND ccu.table_schema = tc.table_schema
+                 WHERE tc.constraint_type = 'FOREIGN KEY'
+                   AND tc.table_schema = $1",
+                &[&schema],
+            )
+            .await
+            .map_err(|e| DbError::Query(e.to_string()))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| ForeignKeyRelation {
+                from_table: r.get(0),
+                from_column: r.get(1),
+                to_table: r.get(2),
+                to_column: r.get(3),
+            })
+            .collect())
+    }
+
+    async fn explain_query(&self, sql: &str) -> Result<ExplainReport, DbError> {
+        let client = self.get_client().await?;
+        let trimmed = sql.trim().trim_end_matches(';');
+        let explain_analyze = format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}", trimmed);
+        let row = match client.query_one(&explain_analyze, &[]).await {
+            Ok(r) => r,
+            Err(_) => {
+                let explain_only = format!("EXPLAIN (FORMAT JSON) {}", trimmed);
+                client
+                    .query_one(&explain_only, &[])
+                    .await
+                    .map_err(|e| DbError::Query(e.to_string()))?
+            }
+        };
+
+        let raw_json: serde_json::Value = row.get(0);
+        let raw_output = serde_json::to_string_pretty(&raw_json).unwrap_or_default();
+        let mut suggestions = Vec::new();
+        let mut counter = 0usize;
+
+        fn parse_pg_plan(
+            plan: &serde_json::Value,
+            counter: &mut usize,
+            suggestions: &mut Vec<String>,
+        ) -> ExplainNode {
+            *counter += 1;
+            let node_type = plan
+                .get("Node Type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Plan")
+                .to_string();
+            let relation = plan
+                .get("Relation Name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let cost = plan.get("Total Cost").and_then(|v| v.as_f64());
+            let actual_time_ms = plan.get("Actual Total Time").and_then(|v| v.as_f64());
+            let rows = plan
+                .get("Actual Rows")
+                .or_else(|| plan.get("Plan Rows"))
+                .and_then(|v| v.as_i64());
+            let filter = plan
+                .get("Filter")
+                .and_then(|v| v.as_str())
+                .map(|f| format!("Filter: {}", f))
+                .unwrap_or_default();
+
+            let is_seq_scan = node_type == "Seq Scan";
+            if is_seq_scan {
+                if let Some(rel) = &relation {
+                    let row_note = rows.map(|r| format!(" ({} rows)", r)).unwrap_or_default();
+                    let suffix = if filter.is_empty() {
+                        ".".to_string()
+                    } else {
+                        format!(" for {}", filter)
+                    };
+                    suggestions.push(format!(
+                        "Seq Scan on '{}'{} — consider adding an index{}",
+                        rel, row_note, suffix
+                    ));
+                }
+            }
+
+            let children = plan
+                .get("Plans")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|child| parse_pg_plan(child, counter, suggestions))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            ExplainNode {
+                id: format!("pg-{}", *counter),
+                node_type,
+                relation,
+                detail: filter,
+                cost,
+                actual_time_ms,
+                rows,
+                is_seq_scan,
+                children,
+            }
+        }
+
+        let nodes = raw_json
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|first| first.get("Plan"))
+            .map(|plan| vec![parse_pg_plan(plan, &mut counter, &mut suggestions)])
+            .unwrap_or_default();
+
+        Ok(ExplainReport {
+            dialect: "postgres".into(),
+            nodes,
+            suggestions,
+            raw_output,
+        })
     }
 
     async fn execute_query_stream(

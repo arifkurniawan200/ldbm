@@ -6,7 +6,10 @@ use std::time::Instant;
 
 use tauri::{ipc::Channel, State};
 
-use crate::db::{ColumnMeta, ConnectionConfig, DbError, IndexMeta, QueryChunk, ServerInfo, TableMeta};
+use crate::db::{
+    ColumnMeta, ConnectionConfig, DbError, ExplainReport, ForeignKeyRelation, IndexMeta,
+    QueryChunk, ServerInfo, TableMeta,
+};
 use crate::history::HistoryEntry;
 use crate::security;
 use crate::state::AppState;
@@ -139,6 +142,38 @@ pub async fn get_table_ddl(
             .ok_or_else(|| DbError::Connection("Connection not active".into()))?
     };
     engine.get_table_ddl(&schema, &table).await
+}
+
+#[tauri::command]
+pub async fn get_schema_relations(
+    state: State<'_, AppState>,
+    connection_id: String,
+    schema: String,
+) -> Result<Vec<ForeignKeyRelation>, DbError> {
+    let engine = {
+        let guard = state.connections.read().await;
+        guard
+            .get(&connection_id)
+            .cloned()
+            .ok_or_else(|| DbError::Connection("Connection not active".into()))?
+    };
+    engine.get_schema_relations(&schema).await
+}
+
+#[tauri::command]
+pub async fn explain_query(
+    state: State<'_, AppState>,
+    connection_id: String,
+    sql: String,
+) -> Result<ExplainReport, DbError> {
+    let engine = {
+        let guard = state.connections.read().await;
+        guard
+            .get(&connection_id)
+            .cloned()
+            .ok_or_else(|| DbError::Connection("Connection not active".into()))?
+    };
+    engine.explain_query(&sql).await
 }
 
 #[tauri::command]

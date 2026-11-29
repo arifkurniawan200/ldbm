@@ -11,7 +11,8 @@ use tauri::ipc::Channel;
 use tokio::task;
 
 use super::{
-    CellValue, ColumnMeta, DatabaseEngine, DbError, IndexMeta, QueryChunk, ServerInfo, TableMeta,
+    CellValue, ColumnMeta, DatabaseEngine, DbError, ExplainNode, ExplainReport,
+    ForeignKeyRelation, IndexMeta, QueryChunk, ServerInfo, TableMeta,
 };
 
 pub struct SqliteEngine {
@@ -187,6 +188,106 @@ impl DatabaseEngine for SqliteEngine {
                 parts.push(format!("{};", s.trim_end_matches(';')));
             }
             Ok(parts.join("\n\n"))
+        })
+        .await
+        .map_err(|e| DbError::Query(e.to_string()))?
+    }
+
+    async fn get_schema_relations(&self, _schema: &str) -> Result<Vec<ForeignKeyRelation>, DbError> {
+        let conn = self.open()?;
+        task::spawn_blocking(move || {
+            let mut tbl_stmt = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+                .map_err(|e| DbError::Query(e.to_string()))?;
+            let tbl_rows = tbl_stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| DbError::Query(e.to_string()))?;
+
+            let mut relations = Vec::new();
+            for tbl in tbl_rows {
+                let table_name = tbl.map_err(|e| DbError::Query(e.to_string()))?;
+                let escaped = table_name.replace('"', "\"\"");
+                let fk_sql = format!("PRAGMA foreign_key_list(\"{}\")", escaped);
+                let mut fk_stmt = conn.prepare(&fk_sql).map_err(|e| DbError::Query(e.to_string()))?;
+                let fk_rows = fk_stmt
+                    .query_map([], |r| {
+                        Ok(ForeignKeyRelation {
+                            from_table: table_name.clone(),
+                            to_table: r.get(2)?,
+                            from_column: r.get(3)?,
+                            to_column: r.get(4)?,
+                        })
+                    })
+                    .map_err(|e| DbError::Query(e.to_string()))?;
+                for fk in fk_rows {
+                    relations.push(fk.map_err(|e| DbError::Query(e.to_string()))?);
+                }
+            }
+            Ok(relations)
+        })
+        .await
+        .map_err(|e| DbError::Query(e.to_string()))?
+    }
+
+    async fn explain_query(&self, sql: &str) -> Result<ExplainReport, DbError> {
+        let conn = self.open()?;
+        let explain_sql = format!("EXPLAIN QUERY PLAN {}", sql.trim());
+        task::spawn_blocking(move || {
+            let mut stmt = conn
+                .prepare(&explain_sql)
+                .map_err(|e| DbError::Query(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })
+                .map_err(|e| DbError::Query(e.to_string()))?;
+
+            let mut nodes = Vec::new();
+            let mut suggestions = Vec::new();
+            let mut raw_lines = Vec::new();
+
+            for row in rows {
+                let (id, _parent, detail) = row.map_err(|e| DbError::Query(e.to_string()))?;
+                raw_lines.push(format!("{}: {}", id, detail));
+                let is_seq = detail.starts_with("SCAN ") && !detail.contains("USING INDEX") && !detail.contains("USING COVERING INDEX");
+                let relation = detail
+                    .strip_prefix("SCAN ")
+                    .or_else(|| detail.strip_prefix("SEARCH "))
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(|s| s.to_string());
+
+                if is_seq {
+                    if let Some(tbl) = &relation {
+                        suggestions.push(format!(
+                            "Full table scan on '{}' — consider adding an index on filtered/joined columns.",
+                            tbl
+                        ));
+                    }
+                }
+
+                nodes.push(ExplainNode {
+                    id: id.to_string(),
+                    node_type: if is_seq { "Table Scan".into() } else { "Plan Step".into() },
+                    relation,
+                    detail,
+                    cost: None,
+                    actual_time_ms: None,
+                    rows: None,
+                    is_seq_scan: is_seq,
+                    children: vec![],
+                });
+            }
+
+            Ok(ExplainReport {
+                dialect: "sqlite".into(),
+                nodes,
+                suggestions,
+                raw_output: raw_lines.join("\n"),
+            })
         })
         .await
         .map_err(|e| DbError::Query(e.to_string()))?

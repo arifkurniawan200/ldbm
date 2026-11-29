@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { format as formatSql } from "sql-formatter";
 import {
+  BarChart3,
   ChevronRight,
   Clock,
   Command,
@@ -8,6 +9,7 @@ import {
   Database,
   Download,
   Moon,
+  Network,
   PanelLeft,
   PanelRight,
   Play,
@@ -19,15 +21,20 @@ import {
   Table2,
   Wand2,
   X,
+  Zap,
 } from "lucide-react";
 import { ConnectionModal } from "./components/ConnectionModal";
+import { ErdModal } from "./components/ErdModal";
+import { ExplainView } from "./components/ExplainView";
 import { HistoryModal } from "./components/HistoryModal";
+import { ResultChart } from "./components/ResultChart";
 import { formatCellText, ResultGrid } from "./components/ResultGrid";
 import { SqlEditor } from "./components/SqlEditor";
 import {
   cancelQuery,
   connectDb,
   executeQueryStream,
+  explainQuery,
   exportResultToFile,
   getTableColumns,
   getTableDdl,
@@ -36,7 +43,13 @@ import {
   listTables,
   saveConnectionSecret,
 } from "./services/ipc";
-import type { ConnectionConfig, PendingCellEdit, QueryTab, TableMeta } from "./types/db";
+import type {
+  ConnectionConfig,
+  ExplainReport,
+  PendingCellEdit,
+  QueryTab,
+  TableMeta,
+} from "./types/db";
 
 const STORAGE_KEY = "ldbm_connections_v1";
 
@@ -84,8 +97,12 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<"json" | "structure" | "indexes" | "ddl">("json");
   const [showConnModal, setShowConnModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showErdModal, setShowErdModal] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
   const [showSqlPreview, setShowSqlPreview] = useState(false);
+  const [resultViewTab, setResultViewTab] = useState<"results" | "explain" | "chart">("results");
+  const [explainReport, setExplainReport] = useState<ExplainReport | null>(null);
+  const [explaining, setExplaining] = useState(false);
   const [pendingEdits, setPendingEdits] = useState<PendingCellEdit[]>([]);
   const [cmdSearch, setCmdSearch] = useState("");
   const filterInputRef = useRef<HTMLInputElement>(null);
@@ -244,6 +261,20 @@ export default function App() {
   const handleCancelQuery = async () => {
     if (activeTab.activeQueryId) {
       await cancelQuery(activeTab.activeQueryId);
+    }
+  };
+
+  const handleExplainSql = async () => {
+    if (!activeConnId) return;
+    setResultViewTab("explain");
+    setExplaining(true);
+    try {
+      const report = await explainQuery(activeConnId, activeTab.sql);
+      setExplainReport(report);
+    } catch (err) {
+      updateTab(activeTab.id, { error: String(err) });
+    } finally {
+      setExplaining(false);
     }
   };
 
@@ -534,6 +565,15 @@ export default function App() {
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>
+              {activeConnId && (
+                <button
+                  onClick={() => setShowErdModal(true)}
+                  className="p-1 rounded hover:bg-zinc-800 text-sky-400 cursor-pointer"
+                  title="Open Lightweight ERD Viewer"
+                >
+                  <Network className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {/* Lazy Tables List */}
@@ -628,6 +668,14 @@ export default function App() {
                   Run (Ctrl+↵)
                 </button>
               )}
+              <button
+                onClick={handleExplainSql}
+                disabled={explaining}
+                className="px-2 py-1 rounded border border-zinc-800 hover:bg-zinc-800 text-amber-300 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                title="Explain Query & Index Advisor"
+              >
+                <Zap className="w-3 h-3" /> Explain
+              </button>
               <button
                 onClick={handleFormatSql}
                 className="px-2 py-1 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
@@ -733,16 +781,55 @@ export default function App() {
               </div>
             )}
 
+            <div className="px-3 py-1 border-b border-zinc-800 bg-zinc-900/30 flex items-center gap-1 text-xs shrink-0">
+              <button
+                onClick={() => setResultViewTab("results")}
+                className={`px-2.5 py-0.5 rounded cursor-pointer ${
+                  resultViewTab === "results"
+                    ? "bg-zinc-800 text-zinc-100 font-medium"
+                    : "text-zinc-500 hover:text-zinc-300"
+                }`}
+              >
+                Results
+              </button>
+              <button
+                onClick={() => setResultViewTab("explain")}
+                className={`px-2.5 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+                  resultViewTab === "explain"
+                    ? "bg-zinc-800 text-amber-300 font-medium"
+                    : "text-zinc-500 hover:text-zinc-300"
+                }`}
+              >
+                <Zap className="w-3 h-3" /> Explain
+              </button>
+              <button
+                onClick={() => setResultViewTab("chart")}
+                className={`px-2.5 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
+                  resultViewTab === "chart"
+                    ? "bg-zinc-800 text-sky-400 font-medium"
+                    : "text-zinc-500 hover:text-zinc-300"
+                }`}
+              >
+                <BarChart3 className="w-3 h-3" /> Chart
+              </button>
+            </div>
+
             <div className="flex-1 min-h-0">
-              <ResultGrid
-                columns={activeTab.columns}
-                rows={activeTab.rows}
-                selectedRowIdx={selectedRowIdx}
-                onSelectRow={setSelectedRowIdx}
-                editable={Boolean(activeTab.sourceTable)}
-                pendingEdits={pendingEdits}
-                onStageEdit={handleStageEdit}
-              />
+              {resultViewTab === "results" ? (
+                <ResultGrid
+                  columns={activeTab.columns}
+                  rows={activeTab.rows}
+                  selectedRowIdx={selectedRowIdx}
+                  onSelectRow={setSelectedRowIdx}
+                  editable={Boolean(activeTab.sourceTable)}
+                  pendingEdits={pendingEdits}
+                  onStageEdit={handleStageEdit}
+                />
+              ) : resultViewTab === "explain" ? (
+                <ExplainView report={explainReport} loading={explaining} />
+              ) : (
+                <ResultChart columns={activeTab.columns} rows={activeTab.rows} />
+              )}
             </div>
           </div>
         </main>
@@ -911,6 +998,16 @@ export default function App() {
         <HistoryModal
           onClose={() => setShowHistoryModal(false)}
           onSelectSql={(sql) => updateTab(activeTab.id, { sql })}
+        />
+      )}
+
+      {showErdModal && activeConnId && (
+        <ErdModal
+          connectionId={activeConnId}
+          schema={activeSchema}
+          tables={tables}
+          onClose={() => setShowErdModal(false)}
+          onOpenTable={handleOpenTable}
         />
       )}
 
