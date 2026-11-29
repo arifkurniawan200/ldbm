@@ -70,6 +70,7 @@ export function SqlEditor({
   const viewRef = useRef<EditorView | null>(null);
   const sqlCompartmentRef = useRef(new Compartment());
   const themeCompartmentRef = useRef(new Compartment());
+  const lastEmittedRef = useRef<string>(value);
   const onExecuteRef = useRef(onExecute);
   const onChangeRef = useRef(onChange);
   const onFormatRef = useRef(onFormat);
@@ -122,7 +123,9 @@ export function SqlEditor({
       themeCompartmentRef.current.of(isDark ? oneDark : []),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
-          onChangeRef.current(update.state.doc.toString());
+          const next = update.state.doc.toString();
+          lastEmittedRef.current = next;
+          onChangeRef.current(next);
         }
       }),
       EditorView.theme({
@@ -175,6 +178,8 @@ export function SqlEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    if (value === lastEmittedRef.current) return;
+    lastEmittedRef.current = value;
     const current = view.state.doc.toString();
     if (current !== value) {
       view.dispatch({
