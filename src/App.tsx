@@ -406,9 +406,13 @@ export default function App() {
       affectedRows: null,
     });
 
+    let currentStmt = sqlToRun;
+    let currentStmtIndex = 0;
     try {
       const msgs: ScriptMessage[] = [];
       for (const stmt of statements) {
+        currentStmt = stmt;
+        currentStmtIndex += 1;
         let stmtRows = 0;
         let stmtAffected: number | null = null;
         let stmtElapsed = 0;
@@ -448,17 +452,28 @@ export default function App() {
       setScriptMessages(msgs);
       updateTab(targetTabId, { isRunning: false, activeQueryId: undefined });
     } catch (err) {
+      const rawErr = String(err);
+      const stmtPrefix =
+        statements.length > 1 && currentStmtIndex > 0
+          ? `Statement #${currentStmtIndex} failed:\n`
+          : "";
+      const hasStatementLine = rawErr.includes("Statement:");
+      const stmtSnippet =
+        !hasStatementLine && currentStmt.trim()
+          ? `\nStatement: ${currentStmt.trim().slice(0, 140)}${currentStmt.trim().length > 140 ? "..." : ""}`
+          : "";
+      const formattedErr = `${stmtPrefix}${rawErr}${stmtSnippet}`;
       setScriptMessages((prev) => [
         ...prev,
         {
           id: crypto.randomUUID(),
-          sql: sqlToRun,
+          sql: currentStmt,
           status: "error",
-          detail: String(err),
+          detail: formattedErr,
           elapsedMs: 0,
         },
       ]);
-      updateTab(targetTabId, { isRunning: false, activeQueryId: undefined, error: String(err) });
+      updateTab(targetTabId, { isRunning: false, activeQueryId: undefined, error: formattedErr });
     }
   };
 
@@ -1121,8 +1136,17 @@ export default function App() {
             </div>
 
             {activeTab.error && (
-              <div className="px-3 py-2 bg-red-500/10 border-b border-red-500/30 text-red-400 text-xs font-mono-code">
-                {activeTab.error}
+              <div className="px-3 py-2 bg-red-500/10 border-b border-red-500/30 text-red-400 text-xs font-mono-code flex items-start justify-between gap-3 max-h-40 overflow-y-auto">
+                <div className="whitespace-pre-wrap leading-relaxed select-text flex-1">
+                  {activeTab.error}
+                </div>
+                <button
+                  onClick={() => updateTab(activeTab.id, { error: null })}
+                  className="p-0.5 rounded hover:bg-red-500/20 text-red-400/80 hover:text-red-300 shrink-0"
+                  title="Dismiss error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
 

@@ -20,6 +20,42 @@ pub struct PostgresEngine {
     client: Mutex<Option<Arc<Client>>>,
 }
 
+fn offset_to_line_col(sql: &str, char_pos_1based: u32) -> (usize, usize) {
+    let target = char_pos_1based.saturating_sub(1) as usize;
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (idx, ch) in sql.chars().enumerate() {
+        if idx >= target {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+fn format_pg_error(err: &tokio_postgres::Error, sql: &str) -> String {
+    if let Some(db) = err.as_db_error() {
+        let mut parts = vec![format!("[{}] {}", db.code().code(), db.message())];
+        if let Some(tokio_postgres::error::ErrorPosition::Original(pos)) = db.position() {
+            let (line, col) = offset_to_line_col(sql, *pos);
+            parts.push(format!("Location: Line {}, Col {}", line, col));
+        }
+        if let Some(detail) = db.detail() {
+            parts.push(format!("Detail: {}", detail));
+        }
+        if let Some(hint) = db.hint() {
+            parts.push(format!("Hint: {}", hint));
+        }
+        return parts.join("\n");
+    }
+    err.to_string()
+}
+
 impl PostgresEngine {
     pub fn new(config: &ConnectionConfig) -> Self {
         let host = config.host.as_deref().unwrap_or("localhost");
@@ -308,7 +344,7 @@ impl DatabaseEngine for PostgresEngine {
                 client
                     .query_one(&explain_only, &[])
                     .await
-                    .map_err(|e| DbError::Query(e.to_string()))?
+                    .map_err(|e| DbError::Query(format_pg_error(&e, &explain_only)))?
             }
         };
 
@@ -410,13 +446,13 @@ impl DatabaseEngine for PostgresEngine {
         let stmt = client
             .prepare(sql)
             .await
-            .map_err(|e| DbError::Query(e.to_string()))?;
+            .map_err(|e| DbError::Query(format_pg_error(&e, sql)))?;
 
         if stmt.columns().is_empty() {
             let affected = client
                 .execute(&stmt, &[])
                 .await
-                .map_err(|e| DbError::Query(e.to_string()))?;
+                .map_err(|e| DbError::Query(format_pg_error(&e, sql)))?;
             let _ = channel.send(QueryChunk::Done {
                 row_count: 0,
                 affected_rows: Some(affected),
@@ -443,7 +479,7 @@ impl DatabaseEngine for PostgresEngine {
         let rows = client
             .query(&stmt, &[])
             .await
-            .map_err(|e| DbError::Query(e.to_string()))?;
+            .map_err(|e| DbError::Query(format_pg_error(&e, sql)))?;
 
         let mut batch = Vec::with_capacity(256);
         let mut total_rows = 0usize;

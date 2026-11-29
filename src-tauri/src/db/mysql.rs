@@ -347,10 +347,17 @@ impl DatabaseEngine for MysqlEngine {
             .await
             .map_err(|e| DbError::Connection(e.to_string()))?;
 
-        let mut result = conn
-            .query_iter(sql)
-            .await
-            .map_err(|e| DbError::Query(e.to_string()))?;
+        let mut result = conn.query_iter(sql).await.map_err(|e| {
+            let snippet: String = sql.trim().chars().take(120).collect();
+            let suffix = if sql.trim().chars().count() > 120 { "..." } else { "" };
+            let detail = match &e {
+                mysql_async::Error::Server(s) => {
+                    format!("[{} / {}] {}", s.code, s.state, s.message)
+                }
+                other => other.to_string(),
+            };
+            DbError::Query(format!("{}\nStatement: {}{}", detail, snippet, suffix))
+        })?;
 
         let cols_meta: Vec<ColumnMeta> = result
             .columns_ref()

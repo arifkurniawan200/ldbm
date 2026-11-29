@@ -305,13 +305,25 @@ impl DatabaseEngine for SqliteEngine {
 
         task::spawn_blocking(move || {
             let start = Instant::now();
+            let format_sqlite_err = |e: &rusqlite::Error| -> DbError {
+                let snippet: String = sql_owned.chars().take(120).collect();
+                let suffix = if sql_owned.chars().count() > 120 { "..." } else { "" };
+                let code_str = e
+                    .sqlite_error_code()
+                    .map(|c| format!("[{:?}] ", c))
+                    .unwrap_or_default();
+                DbError::Query(format!(
+                    "{}{}\nStatement: {}{}",
+                    code_str, e, snippet, suffix
+                ))
+            };
             let mut stmt = conn
                 .prepare(&sql_owned)
-                .map_err(|e| DbError::Query(e.to_string()))?;
+                .map_err(|e| format_sqlite_err(&e))?;
 
             let col_count = stmt.column_count();
             if col_count == 0 {
-                let affected = stmt.execute([]).map_err(|e| DbError::Query(e.to_string()))?;
+                let affected = stmt.execute([]).map_err(|e| format_sqlite_err(&e))?;
                 let _ = channel.send(QueryChunk::Done {
                     row_count: 0,
                     affected_rows: Some(affected as u64),
@@ -331,7 +343,7 @@ impl DatabaseEngine for SqliteEngine {
 
             let _ = channel.send(QueryChunk::Columns { columns });
 
-            let mut rows_iter = stmt.query([]).map_err(|e| DbError::Query(e.to_string()))?;
+            let mut rows_iter = stmt.query([]).map_err(|e| format_sqlite_err(&e))?;
             let mut batch: Vec<Vec<CellValue>> = Vec::with_capacity(256);
             let mut total_rows = 0usize;
 
