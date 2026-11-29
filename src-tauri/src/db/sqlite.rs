@@ -10,7 +10,9 @@ use rusqlite::{types::ValueRef, Connection};
 use tauri::ipc::Channel;
 use tokio::task;
 
-use super::{CellValue, ColumnMeta, DatabaseEngine, DbError, QueryChunk, ServerInfo, TableMeta};
+use super::{
+    CellValue, ColumnMeta, DatabaseEngine, DbError, IndexMeta, QueryChunk, ServerInfo, TableMeta,
+};
 
 pub struct SqliteEngine {
     path: PathBuf,
@@ -110,6 +112,81 @@ impl DatabaseEngine for SqliteEngine {
                 cols.push(c.map_err(|e| DbError::Query(e.to_string()))?);
             }
             Ok(cols)
+        })
+        .await
+        .map_err(|e| DbError::Query(e.to_string()))?
+    }
+
+    async fn list_indexes(&self, _schema: &str, table: &str) -> Result<Vec<IndexMeta>, DbError> {
+        let conn = self.open()?;
+        let table_escaped = table.replace('"', "\"\"");
+        task::spawn_blocking(move || {
+            let sql = format!("PRAGMA index_list(\"{}\")", table_escaped);
+            let mut stmt = conn.prepare(&sql).map_err(|e| DbError::Query(e.to_string()))?;
+            let list_rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)? != 0,
+                        row.get::<_, String>(3).unwrap_or_default(),
+                    ))
+                })
+                .map_err(|e| DbError::Query(e.to_string()))?;
+
+            let mut indexes = Vec::new();
+            for item in list_rows {
+                let (idx_name, is_unique, origin) = item.map_err(|e| DbError::Query(e.to_string()))?;
+                let idx_escaped = idx_name.replace('"', "\"\"");
+                let info_sql = format!("PRAGMA index_info(\"{}\")", idx_escaped);
+                let mut info_stmt = conn.prepare(&info_sql).map_err(|e| DbError::Query(e.to_string()))?;
+                let col_rows = info_stmt
+                    .query_map([], |r| r.get::<_, Option<String>>(2))
+                    .map_err(|e| DbError::Query(e.to_string()))?;
+                let mut col_names = Vec::new();
+                for c in col_rows {
+                    if let Some(name) = c.map_err(|e| DbError::Query(e.to_string()))? {
+                        col_names.push(name);
+                    }
+                }
+                indexes.push(IndexMeta {
+                    name: idx_name,
+                    columns: col_names.join(", "),
+                    is_unique,
+                    is_primary: origin == "pk",
+                    index_type: "BTREE".to_string(),
+                });
+            }
+            Ok(indexes)
+        })
+        .await
+        .map_err(|e| DbError::Query(e.to_string()))?
+    }
+
+    async fn get_table_ddl(&self, _schema: &str, table: &str) -> Result<String, DbError> {
+        let conn = self.open()?;
+        let table_name = table.to_string();
+        task::spawn_blocking(move || {
+            let table_sql: String = conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1",
+                    [&table_name],
+                    |r| r.get(0),
+                )
+                .map_err(|e| DbError::Query(e.to_string()))?;
+
+            let mut idx_stmt = conn
+                .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ?1 AND sql IS NOT NULL")
+                .map_err(|e| DbError::Query(e.to_string()))?;
+            let idx_rows = idx_stmt
+                .query_map([&table_name], |r| r.get::<_, String>(0))
+                .map_err(|e| DbError::Query(e.to_string()))?;
+
+            let mut parts = vec![format!("{};", table_sql.trim_end_matches(';'))];
+            for idx in idx_rows {
+                let s = idx.map_err(|e| DbError::Query(e.to_string()))?;
+                parts.push(format!("{};", s.trim_end_matches(';')));
+            }
+            Ok(parts.join("\n\n"))
         })
         .await
         .map_err(|e| DbError::Query(e.to_string()))?

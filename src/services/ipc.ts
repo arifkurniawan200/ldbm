@@ -5,6 +5,7 @@ import type {
   ColumnMeta,
   ConnectionConfig,
   HistoryEntry,
+  IndexMeta,
   QueryChunk,
   ServerInfo,
   TableMeta,
@@ -62,6 +63,31 @@ export async function getTableColumns(
     ];
   }
   return invoke<ColumnMeta[]>("get_table_columns", { connectionId, schema, table });
+}
+
+export async function listIndexes(
+  connectionId: string,
+  schema: string,
+  table: string
+): Promise<IndexMeta[]> {
+  if (!isTauriRuntime()) {
+    return [
+      { name: `${table}_pkey`, columns: "id", is_unique: true, is_primary: true, index_type: "BTREE" },
+      { name: `idx_${table}_email`, columns: "email", is_unique: true, is_primary: false, index_type: "BTREE" },
+    ];
+  }
+  return invoke<IndexMeta[]>("list_indexes", { connectionId, schema, table });
+}
+
+export async function getTableDdl(
+  connectionId: string,
+  schema: string,
+  table: string
+): Promise<string> {
+  if (!isTauriRuntime()) {
+    return `CREATE TABLE "${schema}"."${table}" (\n  "id" int8 NOT NULL,\n  "email" varchar NOT NULL,\n  PRIMARY KEY ("id")\n);`;
+  }
+  return invoke<string>("get_table_ddl", { connectionId, schema, table });
 }
 
 export async function executeQueryStream(

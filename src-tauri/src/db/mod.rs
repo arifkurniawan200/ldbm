@@ -81,6 +81,15 @@ pub struct ColumnMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexMeta {
+    pub name: String,
+    pub columns: String,
+    pub is_unique: bool,
+    pub is_primary: bool,
+    pub index_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value")]
 pub enum CellValue {
     Null,
@@ -113,6 +122,8 @@ pub trait DatabaseEngine: Send + Sync {
     async fn list_schemas(&self) -> Result<Vec<String>, DbError>;
     async fn list_tables(&self, schema: &str) -> Result<Vec<TableMeta>, DbError>;
     async fn get_table_columns(&self, schema: &str, table: &str) -> Result<Vec<ColumnMeta>, DbError>;
+    async fn list_indexes(&self, schema: &str, table: &str) -> Result<Vec<IndexMeta>, DbError>;
+    async fn get_table_ddl(&self, schema: &str, table: &str) -> Result<String, DbError>;
     async fn execute_query_stream(
         &self,
         sql: &str,

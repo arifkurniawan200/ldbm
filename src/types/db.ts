@@ -31,6 +31,14 @@ export interface ColumnMeta {
   is_primary_key: boolean;
 }
 
+export interface IndexMeta {
+  name: string;
+  columns: string;
+  is_unique: boolean;
+  is_primary: boolean;
+  index_type: string;
+}
+
 export type CellValue =
   | { type: "Null" }
   | { type: "Bool"; value: boolean }
@@ -57,6 +65,8 @@ export interface QueryTab {
   sql: string;
   sourceTable?: string;
   tableColumns?: ColumnMeta[];
+  tableIndexes?: IndexMeta[];
+  tableDdl?: string;
   columns: ColumnMeta[];
   rows: CellValue[][];
   isRunning: boolean;

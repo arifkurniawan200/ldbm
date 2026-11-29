@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Clock,
   Command,
+  Copy,
   Database,
   Download,
   Moon,
@@ -29,6 +30,8 @@ import {
   executeQueryStream,
   exportResultToFile,
   getTableColumns,
+  getTableDdl,
+  listIndexes,
   listSchemas,
   listTables,
   saveConnectionSecret,
@@ -78,7 +81,7 @@ export default function App() {
   );
   const [showSidebar, setShowSidebar] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
-  const [inspectorTab, setInspectorTab] = useState<"json" | "structure">("json");
+  const [inspectorTab, setInspectorTab] = useState<"json" | "structure" | "indexes" | "ddl">("json");
   const [showConnModal, setShowConnModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
@@ -298,7 +301,11 @@ export default function App() {
   const handleOpenTable = async (tableName: string) => {
     if (!activeConnId) return;
     setPendingEdits([]);
-    const cols = await getTableColumns(activeConnId, activeSchema, tableName);
+    const [cols, indexes, ddl] = await Promise.all([
+      getTableColumns(activeConnId, activeSchema, tableName),
+      listIndexes(activeConnId, activeSchema, tableName).catch(() => []),
+      getTableDdl(activeConnId, activeSchema, tableName).catch(() => ""),
+    ]);
     setSchemaAutocomplete((prev) => ({
       ...prev,
       [tableName]: cols.map((c) => c.name),
@@ -314,6 +321,8 @@ export default function App() {
       title: tableName,
       sourceTable: tableName,
       tableColumns: cols,
+      tableIndexes: indexes,
+      tableDdl: ddl,
     });
     await handleRunSql(sql);
   };
@@ -738,36 +747,29 @@ export default function App() {
           </div>
         </main>
 
-        {/* Right Inspector (Row JSON / Table Structure) */}
+        {/* Right Inspector (Row JSON / Structure / Indexes / DDL) */}
         {showInspector && (
-          <aside className="w-64 shrink-0 border-l border-zinc-800 bg-zinc-900/50 flex flex-col min-h-0">
-            <div className="h-8 px-2 border-b border-zinc-800 flex items-center gap-1 text-xs font-semibold">
-              <button
-                onClick={() => setInspectorTab("json")}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  inspectorTab === "json"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                Row JSON
-              </button>
-              <button
-                onClick={() => setInspectorTab("structure")}
-                className={`px-2 py-1 rounded cursor-pointer ${
-                  inspectorTab === "structure"
-                    ? "bg-zinc-800 text-zinc-100"
-                    : "text-zinc-500 hover:text-zinc-300"
-                }`}
-              >
-                Structure
-              </button>
+          <aside className="w-72 shrink-0 border-l border-zinc-800 bg-zinc-900/50 flex flex-col min-h-0">
+            <div className="h-8 px-1.5 border-b border-zinc-800 flex items-center gap-0.5 text-[11px] font-semibold overflow-x-auto">
+              {(["json", "structure", "indexes", "ddl"] as const).map((tabKey) => (
+                <button
+                  key={tabKey}
+                  onClick={() => setInspectorTab(tabKey)}
+                  className={`px-2 py-1 rounded cursor-pointer capitalize shrink-0 ${
+                    inspectorTab === tabKey
+                      ? "bg-zinc-800 text-zinc-100"
+                      : "text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  {tabKey === "json" ? "Row JSON" : tabKey === "ddl" ? "DDL" : tabKey}
+                </button>
+              ))}
             </div>
             {inspectorTab === "json" ? (
               <pre className="flex-1 p-3 text-xs font-mono-code overflow-auto text-zinc-300 whitespace-pre-wrap select-text">
                 {selectedRowJson ?? "Select a row in the grid to inspect its values."}
               </pre>
-            ) : (
+            ) : inspectorTab === "structure" ? (
               <div className="flex-1 overflow-y-auto p-2 text-xs space-y-1">
                 {activeTab.tableColumns && activeTab.tableColumns.length > 0 ? (
                   activeTab.tableColumns.map((col) => (
@@ -796,6 +798,85 @@ export default function App() {
                 ) : (
                   <div className="p-3 text-zinc-500 text-center">
                     Open a table from the sidebar to inspect its column structure.
+                  </div>
+                )}
+              </div>
+            ) : inspectorTab === "indexes" ? (
+              <div className="flex-1 overflow-y-auto p-2 text-xs space-y-1.5">
+                {activeTab.sourceTable && (
+                  <button
+                    onClick={() =>
+                      handleNewTab(
+                        `CREATE INDEX idx_${activeTab.sourceTable}_col ON ${
+                          activeConn?.kind === "mysql"
+                            ? `\`${activeTab.sourceTable}\``
+                            : `"${activeTab.sourceTable}"`
+                        } (column_name);`
+                      )
+                    }
+                    className="w-full py-1 px-2 rounded border border-sky-500/30 bg-sky-500/10 text-sky-400 hover:bg-sky-500/20 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> New Index SQL
+                  </button>
+                )}
+                {activeTab.tableIndexes && activeTab.tableIndexes.length > 0 ? (
+                  activeTab.tableIndexes.map((idx) => (
+                    <div
+                      key={idx.name}
+                      className="px-2 py-1.5 rounded bg-zinc-950/60 border border-zinc-800/80 space-y-0.5"
+                    >
+                      <div className="font-mono-code text-zinc-200 truncate flex items-center justify-between gap-1">
+                        <span className="truncate">{idx.name}</span>
+                        <span className="text-[10px] text-sky-400 shrink-0">{idx.index_type}</span>
+                      </div>
+                      <div className="text-[11px] font-mono-code text-zinc-400 truncate">
+                        ({idx.columns})
+                      </div>
+                      <div className="flex gap-1 pt-0.5">
+                        {idx.is_primary && (
+                          <span className="px-1 rounded text-[10px] bg-amber-500/20 text-amber-400 font-semibold">
+                            PRIMARY
+                          </span>
+                        )}
+                        {idx.is_unique && !idx.is_primary && (
+                          <span className="px-1 rounded text-[10px] bg-emerald-500/20 text-emerald-400 font-semibold">
+                            UNIQUE
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="p-3 text-zinc-500 text-center">
+                    No indexes found or no table selected.
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col min-h-0">
+                {activeTab.tableDdl ? (
+                  <>
+                    <div className="p-2 border-b border-zinc-800 flex items-center gap-1.5 text-xs">
+                      <button
+                        onClick={() => navigator.clipboard.writeText(activeTab.tableDdl || "")}
+                        className="flex-1 py-1 px-2 rounded border border-zinc-700 hover:bg-zinc-800 flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" /> Copy DDL
+                      </button>
+                      <button
+                        onClick={() => handleNewTab(activeTab.tableDdl || "")}
+                        className="flex-1 py-1 px-2 rounded bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 cursor-pointer"
+                      >
+                        Open in Tab
+                      </button>
+                    </div>
+                    <pre className="flex-1 p-3 text-xs font-mono-code overflow-auto text-zinc-300 whitespace-pre-wrap select-text">
+                      {activeTab.tableDdl}
+                    </pre>
+                  </>
+                ) : (
+                  <div className="p-3 text-xs text-zinc-500 text-center">
+                    Open a table from the sidebar to generate its DDL.
                   </div>
                 )}
               </div>

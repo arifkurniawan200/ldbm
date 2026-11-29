@@ -9,8 +9,8 @@ use mysql_async::{prelude::*, OptsBuilder, Pool, Value};
 use tauri::ipc::Channel;
 
 use super::{
-    CellValue, ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, QueryChunk, ServerInfo,
-    TableMeta,
+    CellValue, ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, IndexMeta, QueryChunk,
+    ServerInfo, TableMeta,
 };
 
 pub struct MysqlEngine {
@@ -156,6 +156,56 @@ impl DatabaseEngine for MysqlEngine {
                 is_primary_key: key == "PRI",
             })
             .collect())
+    }
+
+    async fn list_indexes(&self, schema: &str, table: &str) -> Result<Vec<IndexMeta>, DbError> {
+        let mut conn = self
+            .pool
+            .get_conn()
+            .await
+            .map_err(|e| DbError::Connection(e.to_string()))?;
+
+        let rows: Vec<(String, i64, String, String)> = conn
+            .exec(
+                "SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE,
+                        GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ', ')
+                 FROM information_schema.STATISTICS
+                 WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+                 GROUP BY INDEX_NAME, NON_UNIQUE, INDEX_TYPE
+                 ORDER BY (INDEX_NAME = 'PRIMARY') DESC, INDEX_NAME",
+                (schema, table),
+            )
+            .await
+            .map_err(|e| DbError::Query(e.to_string()))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|(name, non_unique, index_type, columns)| IndexMeta {
+                is_primary: name == "PRIMARY",
+                name,
+                columns,
+                is_unique: non_unique == 0,
+                index_type,
+            })
+            .collect())
+    }
+
+    async fn get_table_ddl(&self, schema: &str, table: &str) -> Result<String, DbError> {
+        let mut conn = self
+            .pool
+            .get_conn()
+            .await
+            .map_err(|e| DbError::Connection(e.to_string()))?;
+        let s = schema.replace('`', "``");
+        let t = table.replace('`', "``");
+        let sql = format!("SHOW CREATE TABLE `{}`.`{}`", s, t);
+        let row: Option<(String, String)> = conn
+            .query_first(sql)
+            .await
+            .map_err(|e| DbError::Query(e.to_string()))?;
+        Ok(row
+            .map(|(_, ddl)| format!("{};", ddl.trim_end_matches(';')))
+            .unwrap_or_default())
     }
 
     async fn execute_query_stream(

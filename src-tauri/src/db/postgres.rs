@@ -10,8 +10,8 @@ use tokio::sync::Mutex;
 use tokio_postgres::{types::Type, Client, NoTls};
 
 use super::{
-    CellValue, ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, QueryChunk, ServerInfo,
-    TableMeta,
+    CellValue, ColumnMeta, ConnectionConfig, DatabaseEngine, DbError, IndexMeta, QueryChunk,
+    ServerInfo, TableMeta,
 };
 
 pub struct PostgresEngine {
@@ -140,6 +140,109 @@ impl DatabaseEngine for PostgresEngine {
                 is_primary_key: r.get(3),
             })
             .collect())
+    }
+
+    async fn list_indexes(&self, schema: &str, table: &str) -> Result<Vec<IndexMeta>, DbError> {
+        let client = self.get_client().await?;
+        let rows = client
+            .query(
+                "SELECT ic.relname AS index_name,
+                        ix.indisunique,
+                        ix.indisprimary,
+                        am.amname AS index_type,
+                        COALESCE(string_agg(a.attname, ', ' ORDER BY k.ord), '') AS columns
+                 FROM pg_index ix
+                 JOIN pg_class tc ON tc.oid = ix.indrelid
+                 JOIN pg_namespace ns ON ns.oid = tc.relnamespace
+                 JOIN pg_class ic ON ic.oid = ix.indexrelid
+                 JOIN pg_am am ON am.oid = ic.relam
+                 LEFT JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true
+                 LEFT JOIN pg_attribute a ON a.attrelid = tc.oid AND a.attnum = k.attnum
+                 WHERE ns.nspname = $1 AND tc.relname = $2
+                 GROUP BY ic.relname, ix.indisunique, ix.indisprimary, am.amname
+                 ORDER BY ix.indisprimary DESC, ic.relname",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|e| DbError::Query(e.to_string()))?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| IndexMeta {
+                name: r.get(0),
+                is_unique: r.get(1),
+                is_primary: r.get(2),
+                index_type: r.get::<_, String>(3).to_uppercase(),
+                columns: r.get(4),
+            })
+            .collect())
+    }
+
+    async fn get_table_ddl(&self, schema: &str, table: &str) -> Result<String, DbError> {
+        let cols = self.get_table_columns(schema, table).await?;
+        let client = self.get_client().await?;
+
+        let mut lines: Vec<String> = cols
+            .iter()
+            .map(|c| {
+                let null_str = if c.nullable { "" } else { " NOT NULL" };
+                format!("  \"{}\" {}{}", c.name, c.data_type, null_str)
+            })
+            .collect();
+
+        let pks: Vec<String> = cols
+            .iter()
+            .filter(|c| c.is_primary_key)
+            .map(|c| format!("\"{}\"", c.name))
+            .collect();
+        if !pks.is_empty() {
+            lines.push(format!("  PRIMARY KEY ({})", pks.join(", ")));
+        }
+
+        let fk_rows = client
+            .query(
+                "SELECT pg_get_constraintdef(c.oid, true)
+                 FROM pg_constraint c
+                 JOIN pg_class t ON t.oid = c.conrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                 WHERE n.nspname = $1 AND t.relname = $2 AND c.contype = 'f'",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|e| DbError::Query(e.to_string()))?;
+        for r in fk_rows {
+            let def: String = r.get(0);
+            lines.push(format!("  {}", def));
+        }
+
+        let mut ddl = format!(
+            "CREATE TABLE \"{}\".\"{}\" (\n{}\n);",
+            schema,
+            table,
+            lines.join(",\n")
+        );
+
+        let idx_rows = client
+            .query(
+                "SELECT indexdef FROM pg_indexes
+                 WHERE schemaname = $1 AND tablename = $2
+                   AND indexname NOT IN (
+                     SELECT c.conname FROM pg_constraint c
+                     JOIN pg_class t ON t.oid = c.conrelid
+                     JOIN pg_namespace n ON n.oid = t.relnamespace
+                     WHERE n.nspname = $1 AND t.relname = $2 AND c.contype IN ('p', 'u')
+                   )",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(|e| DbError::Query(e.to_string()))?;
+
+        for r in idx_rows {
+            let def: String = r.get(0);
+            ddl.push_str(&format!("\n\n{};", def.trim_end_matches(';')));
+        }
+
+        Ok(ddl)
     }
 
     async fn execute_query_stream(
