@@ -29,6 +29,7 @@ import { ExplainView } from "./components/ExplainView";
 import { HistoryModal } from "./components/HistoryModal";
 import { ResultChart } from "./components/ResultChart";
 import { formatCellText, ResultGrid } from "./components/ResultGrid";
+import { SplashScreen } from "./components/SplashScreen";
 import { SqlEditor } from "./components/SqlEditor";
 import {
   cancelQuery,
@@ -92,6 +93,7 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(
     () => localStorage.getItem("ldbm_theme") !== "light"
   );
+  const [showSplash, setShowSplash] = useState(true);
   const [showSidebar, setShowSidebar] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<"json" | "structure" | "indexes" | "ddl">("json");
@@ -444,6 +446,7 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden select-none">
+      {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
       {/* Top Bar */}
       <header className="h-9 px-3 border-b border-zinc-800 bg-zinc-900/90 flex items-center justify-between text-xs shrink-0">
         <div className="flex items-center gap-2 min-w-0">
