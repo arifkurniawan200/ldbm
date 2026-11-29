@@ -64,6 +64,8 @@ pub struct ConnectionConfig {
     #[serde(default)]
     pub auto_connect: Option<bool>,
     #[serde(default)]
+    pub save_password: Option<bool>,
+    #[serde(default)]
     pub ssh_enabled: Option<bool>,
     #[serde(default)]
     pub ssh_host: Option<String>,

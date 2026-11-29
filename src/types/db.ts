@@ -13,6 +13,7 @@ export interface ConnectionConfig {
   password?: string;
   ssl_mode?: "disable" | "require";
   auto_connect?: boolean;
+  save_password?: boolean;
   ssh_enabled?: boolean;
   ssh_host?: string;
   ssh_port?: number;

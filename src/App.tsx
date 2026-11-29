@@ -95,6 +95,16 @@ function splitSqlStatements(sql: string): string[] {
   return stmts;
 }
 
+function extractQueriedTables(sql: string): string[] {
+  const regex = /\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:["`\[]?[a-zA-Z0-9_]+["`\]]?\.)?["`\[]?([a-zA-Z0-9_]+)["`\]]?/gi;
+  const found = new Set<string>();
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(sql)) !== null) {
+    if (m[1]) found.add(m[1]);
+  }
+  return Array.from(found);
+}
+
 function createTab(idx: number, sql = "SELECT 1 AS hello;"): QueryTab {
   return {
     id: crypto.randomUUID(),
@@ -199,6 +209,29 @@ export default function App() {
       }
     })();
   }, []);
+
+  const queriedTables = useMemo(
+    () => extractQueriedTables(activeTab.sql),
+    [activeTab.sql]
+  );
+
+  useEffect(() => {
+    if (!activeConnId || queriedTables.length === 0) return;
+    queriedTables.forEach(async (tbl) => {
+      if (schemaAutocomplete[tbl] && schemaAutocomplete[tbl].length > 0) return;
+      try {
+        const cols = await getTableColumns(activeConnId, activeSchema, tbl);
+        if (cols.length > 0) {
+          setSchemaAutocomplete((prev) => ({
+            ...prev,
+            [tbl]: cols.map((c) => c.name),
+          }));
+        }
+      } catch {
+        // Ignore if table name doesn't exist yet while typing
+      }
+    });
+  }, [activeConnId, activeSchema, queriedTables.join(",")]);
 
   useEffect(() => {
     localStorage.setItem("ldbm_theme", isDark ? "dark" : "light");
@@ -1070,6 +1103,7 @@ export default function App() {
                 onFormat={handleFormatSql}
                 dialect={activeConn?.kind ?? "sqlite"}
                 schemaTables={schemaAutocomplete}
+                defaultTable={queriedTables[0] ?? activeTab.sourceTable}
                 isDark={isDark}
               />
             </div>

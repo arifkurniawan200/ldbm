@@ -14,19 +14,29 @@ use crate::history::{HistoryEntry, SavedQuery};
 use crate::security;
 use crate::state::AppState;
 
-fn with_stored_secret(mut config: ConnectionConfig) -> ConnectionConfig {
+fn with_stored_secret(
+    mut config: ConnectionConfig,
+    history: Option<&crate::history::HistoryStore>,
+) -> ConnectionConfig {
     let missing = config.password.as_deref().unwrap_or("").is_empty();
-    if missing {
+    if missing && config.save_password.unwrap_or(true) {
         if let Some(secret) = security::get_secret(&config.id) {
             config.password = Some(secret);
+        } else if let Some(h) = history {
+            if let Some(pw) = h.get_connection_password(&config.id) {
+                config.password = Some(pw);
+            }
         }
     }
     config
 }
 
 #[tauri::command]
-pub async fn test_connection(config: ConnectionConfig) -> Result<ServerInfo, DbError> {
-    let resolved = with_stored_secret(config);
+pub async fn test_connection(
+    state: State<'_, AppState>,
+    config: ConnectionConfig,
+) -> Result<ServerInfo, DbError> {
+    let resolved = with_stored_secret(config, state.history.as_ref());
     let engine = AppState::build_engine(&resolved);
     engine.test_connection().await
 }
@@ -36,7 +46,7 @@ pub async fn connect_db(
     state: State<'_, AppState>,
     config: ConnectionConfig,
 ) -> Result<ServerInfo, DbError> {
-    let mut resolved = with_stored_secret(config);
+    let mut resolved = with_stored_secret(config, state.history.as_ref());
     state.ssh_tunnels.write().await.remove(&resolved.id);
 
     if resolved.ssh_enabled.unwrap_or(false) {

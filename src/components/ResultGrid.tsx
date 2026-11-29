@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { CellValue, ColumnMeta, PendingCellEdit } from "../types/db";
+
+type HighlightColor = "amber" | "emerald" | "sky" | "red";
 
 interface ResultGridProps {
   columns: ColumnMeta[];
@@ -31,6 +33,13 @@ export function formatCellText(cell: CellValue): string {
   }
 }
 
+const HIGHLIGHT_CLASSES: Record<HighlightColor, string> = {
+  amber: "bg-amber-500/20 border-l-2 border-l-amber-400 text-amber-100",
+  emerald: "bg-emerald-500/20 border-l-2 border-l-emerald-400 text-emerald-100",
+  sky: "bg-sky-500/20 border-l-2 border-l-sky-400 text-sky-100",
+  red: "bg-red-500/20 border-l-2 border-l-red-400 text-red-100",
+};
+
 export function ResultGrid({
   columns,
   rows,
@@ -47,6 +56,10 @@ export function ResultGrid({
   const parentRef = useRef<HTMLDivElement>(null);
   const [editingCell, setEditingCell] = useState<{ rowIdx: number; colIdx: number } | null>(null);
   const [draftValue, setDraftValue] = useState("");
+  const [colOrder, setColOrder] = useState<number[]>([]);
+  const [colWidths, setColWidths] = useState<Record<number, number>>({});
+  const [dragColIdx, setDragColIdx] = useState<number | null>(null);
+  const [rowHighlights, setRowHighlights] = useState<Record<number, HighlightColor>>({});
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
@@ -55,11 +68,27 @@ export function ResultGrid({
   } | null>(null);
 
   useEffect(() => {
+    setColOrder(columns.map((_, i) => i));
+    setColWidths({});
+    setRowHighlights({});
+  }, [columns]);
+
+  useEffect(() => {
     if (!ctxMenu) return;
     const close = () => setCtxMenu(null);
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, [ctxMenu]);
+
+  const orderedIndices = useMemo(
+    () => (colOrder.length === columns.length ? colOrder : columns.map((_, i) => i)),
+    [colOrder, columns]
+  );
+
+  const totalWidth = useMemo(
+    () => 48 + orderedIndices.reduce((sum, idx) => sum + (colWidths[idx] ?? 160), 0),
+    [orderedIndices, colWidths]
+  );
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -91,11 +120,41 @@ export function ResultGrid({
     setEditingCell(null);
   };
 
+  const startResize = (origColIdx: number, startX: number) => {
+    const startW = colWidths[origColIdx] ?? 160;
+    const onMove = (ev: MouseEvent) => {
+      const nextW = Math.max(70, Math.min(600, startW + (ev.clientX - startX)));
+      setColWidths((prev) => ({ ...prev, [origColIdx]: nextW }));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handleDropColumn = (targetPos: number) => {
+    if (dragColIdx === null || dragColIdx === targetPos) return;
+    setColOrder((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(dragColIdx, 1);
+      next.splice(targetPos, 0, moved);
+      return next;
+    });
+    setDragColIdx(null);
+  };
+
   const copyRowJson = (rowIdx: number) => {
     const obj: Record<string, unknown> = {};
     columns.forEach((col, i) => {
       const c = rows[rowIdx]?.[i];
-      obj[col.name] = !c || c.type === "Null" ? null : c.type === "Bool" || c.type === "Int" || c.type === "Float" ? c.value : formatCellText(c);
+      obj[col.name] =
+        !c || c.type === "Null"
+          ? null
+          : c.type === "Bool" || c.type === "Int" || c.type === "Float"
+          ? c.value
+          : formatCellText(c);
     });
     navigator.clipboard.writeText(JSON.stringify(obj, null, 2));
   };
@@ -116,34 +175,52 @@ export function ResultGrid({
 
   return (
     <div ref={parentRef} className="h-full w-full overflow-auto font-mono-code text-xs relative">
-      <div style={{ minWidth: `${Math.max(columns.length * 150 + 48, 600)}px` }}>
-        {/* Sticky Header */}
+      <div style={{ minWidth: `${Math.max(totalWidth, 600)}px` }}>
+        {/* Sticky Draggable & Resizable Header */}
         <div className="sticky top-0 z-10 flex border-b border-zinc-800 bg-zinc-900/95 backdrop-blur font-semibold text-zinc-300">
           <div className="w-12 shrink-0 px-2 py-1.5 border-r border-zinc-800 text-zinc-500 text-right">
             #
           </div>
-          {columns.map((col, idx) => (
-            <div
-              key={`${col.name}-${idx}`}
-              onClick={() => onSortColumn?.(col.name)}
-              className={`w-40 shrink-0 px-2.5 py-1.5 border-r border-zinc-800 truncate flex items-center justify-between gap-1 ${
-                onSortColumn ? "cursor-pointer hover:bg-zinc-800/70" : ""
-              }`}
-              title={`${col.name} (${col.data_type})`}
-            >
-              <span className="truncate flex items-center gap-1">
-                {col.name}
-                {sortCol === col.name && (
-                  <span className="text-sky-400 text-[10px]">
-                    {sortDir === "asc" ? "▲" : "▼"}
-                  </span>
-                )}
-              </span>
-              <span className="text-[10px] font-normal text-zinc-500 shrink-0">
-                {col.data_type}
-              </span>
-            </div>
-          ))}
+          {orderedIndices.map((origIdx, posIdx) => {
+            const col = columns[origIdx];
+            const w = colWidths[origIdx] ?? 160;
+            return (
+              <div
+                key={`${col.name}-${origIdx}`}
+                draggable
+                onDragStart={() => setDragColIdx(posIdx)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => handleDropColumn(posIdx)}
+                onClick={() => onSortColumn?.(col.name)}
+                style={{ width: `${w}px` }}
+                className={`relative shrink-0 px-2.5 py-1.5 border-r border-zinc-800 truncate flex items-center justify-between gap-1 ${
+                  onSortColumn ? "cursor-pointer hover:bg-zinc-800/70" : "cursor-grab"
+                }`}
+                title={`${col.name} (${col.data_type}) — Drag header to reorder, drag edge to resize`}
+              >
+                <span className="truncate flex items-center gap-1">
+                  {col.name}
+                  {sortCol === col.name && (
+                    <span className="text-sky-400 text-[10px]">
+                      {sortDir === "asc" ? "▲" : "▼"}
+                    </span>
+                  )}
+                </span>
+                <span className="text-[10px] font-normal text-zinc-500 shrink-0 pr-1">
+                  {col.data_type}
+                </span>
+                <div
+                  onMouseDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    startResize(origIdx, e.clientX);
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-sky-500/60"
+                />
+              </div>
+            );
+          })}
         </div>
 
         {/* Virtualized Rows */}
@@ -156,6 +233,13 @@ export function ResultGrid({
           {rowVirtualizer.getVirtualItems().map((virtualRow) => {
             const row = rows[virtualRow.index];
             const isSelected = selectedRowIdx === virtualRow.index;
+            const highlight = rowHighlights[virtualRow.index];
+            const rowBgClass = highlight
+              ? HIGHLIGHT_CLASSES[highlight]
+              : isSelected
+              ? "bg-sky-500/15 text-zinc-100"
+              : "hover:bg-zinc-900/70 text-zinc-300";
+
             return (
               <div
                 key={virtualRow.index}
@@ -168,16 +252,14 @@ export function ResultGrid({
                   height: `${virtualRow.size}px`,
                   transform: `translateY(${virtualRow.start}px)`,
                 }}
-                className={`flex items-center border-b border-zinc-800/70 cursor-pointer ${
-                  isSelected
-                    ? "bg-sky-500/15 text-zinc-100"
-                    : "hover:bg-zinc-900/70 text-zinc-300"
-                }`}
+                className={`flex items-center border-b border-zinc-800/70 cursor-pointer ${rowBgClass}`}
               >
                 <div className="w-12 shrink-0 px-2 py-1 border-r border-zinc-800/70 text-zinc-500 text-right tabular-nums">
                   {virtualRow.index + 1}
                 </div>
-                {row.map((cell, colIdx) => {
+                {orderedIndices.map((colIdx) => {
+                  const cell = row[colIdx];
+                  const w = colWidths[colIdx] ?? 160;
                   const isEditing =
                     editingCell?.rowIdx === virtualRow.index && editingCell?.colIdx === colIdx;
                   const pending = getPendingEdit(virtualRow.index, colIdx);
@@ -185,6 +267,7 @@ export function ResultGrid({
                   return (
                     <div
                       key={colIdx}
+                      style={{ width: `${w}px` }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         onSelectRow(virtualRow.index);
@@ -202,13 +285,17 @@ export function ResultGrid({
                         setDraftValue(
                           pending
                             ? pending.newValue
-                            : cell.type === "Null"
+                            : !cell || cell.type === "Null"
                             ? ""
                             : formatCellText(cell)
                         );
                       }}
-                      title={editable ? "Double-click to edit, Right-click for options" : "Right-click for options"}
-                      className={`w-40 shrink-0 px-2.5 py-1 border-r border-zinc-800/70 truncate ${
+                      title={
+                        editable
+                          ? "Double-click to edit, Right-click for options"
+                          : "Right-click for options"
+                      }
+                      className={`shrink-0 px-2.5 py-1 border-r border-zinc-800/70 truncate ${
                         pending ? "bg-amber-500/15 text-amber-300" : ""
                       }`}
                     >
@@ -229,7 +316,7 @@ export function ResultGrid({
                         />
                       ) : pending ? (
                         <span>{pending.newValue}</span>
-                      ) : cell.type === "Null" ? (
+                      ) : !cell || cell.type === "Null" ? (
                         <span className="italic text-[11px] px-1 py-0.5 rounded bg-zinc-800 text-zinc-400">
                           NULL
                         </span>
@@ -253,7 +340,7 @@ export function ResultGrid({
       {ctxMenu && (
         <div
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
-          className="fixed z-50 w-48 rounded-md border border-zinc-800 bg-zinc-900 shadow-2xl py-1 text-xs font-sans"
+          className="fixed z-50 w-52 rounded-md border border-zinc-800 bg-zinc-900 shadow-2xl py-1 text-xs font-sans"
           onClick={(e) => e.stopPropagation()}
         >
           <button
@@ -284,6 +371,46 @@ export function ResultGrid({
           >
             Copy Row as SQL INSERT
           </button>
+
+          <div className="my-1 border-t border-zinc-800" />
+          <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-zinc-500">
+            Highlight Row
+          </div>
+          <div className="px-3 py-1 flex items-center gap-1.5">
+            {(["amber", "emerald", "sky", "red"] as const).map((color) => (
+              <button
+                key={color}
+                onClick={() => {
+                  setRowHighlights((prev) => ({ ...prev, [ctxMenu.rowIdx]: color }));
+                  setCtxMenu(null);
+                }}
+                className={`w-5 h-5 rounded-full border border-zinc-700 cursor-pointer ${
+                  color === "amber"
+                    ? "bg-amber-400"
+                    : color === "emerald"
+                    ? "bg-emerald-400"
+                    : color === "sky"
+                    ? "bg-sky-400"
+                    : "bg-red-400"
+                }`}
+                title={`Highlight ${color}`}
+              />
+            ))}
+            <button
+              onClick={() => {
+                setRowHighlights((prev) => {
+                  const next = { ...prev };
+                  delete next[ctxMenu.rowIdx];
+                  return next;
+                });
+                setCtxMenu(null);
+              }}
+              className="ml-auto text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+
           {editable && onStageEdit && columns[ctxMenu.colIdx] && (
             <>
               <div className="my-1 border-t border-zinc-800" />

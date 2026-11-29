@@ -14,6 +14,7 @@ interface SqlEditorProps {
   onFormat?: () => void;
   dialect: DbKind;
   schemaTables?: Record<string, string[]>;
+  defaultTable?: string;
   isDark?: boolean;
 }
 
@@ -24,6 +25,7 @@ export function SqlEditor({
   onFormat,
   dialect,
   schemaTables = {},
+  defaultTable,
   isDark = true,
 }: SqlEditorProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -70,6 +72,7 @@ export function SqlEditor({
       sql({
         dialect: dialect === "postgres" ? PostgreSQL : dialect === "mysql" ? MySQL : SQLite,
         schema: schemaTables,
+        defaultTable,
         upperCaseKeywords: true,
       }),
       EditorView.updateListener.of((update) => {
@@ -110,7 +113,7 @@ export function SqlEditor({
       view.destroy();
       viewRef.current = null;
     };
-  }, [dialect, isDark, JSON.stringify(schemaTables)]);
+  }, [dialect, isDark, defaultTable, JSON.stringify(schemaTables)]);
 
   useEffect(() => {
     const view = viewRef.current;

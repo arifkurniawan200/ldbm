@@ -26,6 +26,9 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
   const [autoConnect, setAutoConnect] = useState<boolean>(
     initialConfig?.auto_connect ?? false
   );
+  const [savePassword, setSavePassword] = useState<boolean>(
+    initialConfig?.save_password ?? true
+  );
   const [sshEnabled, setSshEnabled] = useState<boolean>(
     initialConfig?.ssh_enabled ?? false
   );
@@ -48,6 +51,7 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
     password: kind !== "sqlite" && password ? password : undefined,
     ssl_mode: kind !== "sqlite" ? sslMode : undefined,
     auto_connect: autoConnect,
+    save_password: kind !== "sqlite" ? savePassword : false,
     ssh_enabled: kind !== "sqlite" ? sshEnabled : false,
     ssh_host: kind !== "sqlite" && sshEnabled ? sshHost.trim() : undefined,
     ssh_port: kind !== "sqlite" && sshEnabled ? sshPort : undefined,
@@ -302,15 +306,28 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
             </>
           )}
 
-          <label className="flex items-center gap-2 text-zinc-300 pt-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoConnect}
-              onChange={(e) => setAutoConnect(e.target.checked)}
-              className="accent-sky-500"
-            />
-            <span>Auto-connect on startup</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-4 pt-1">
+            {kind !== "sqlite" && (
+              <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={savePassword}
+                  onChange={(e) => setSavePassword(e.target.checked)}
+                  className="accent-sky-500"
+                />
+                <span>Save password</span>
+              </label>
+            )}
+            <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoConnect}
+                onChange={(e) => setAutoConnect(e.target.checked)}
+                className="accent-sky-500"
+              />
+              <span>Auto-connect on startup</span>
+            </label>
+          </div>
 
           {testResult && (
             <div

@@ -70,6 +70,8 @@ impl HistoryStore {
             "ALTER TABLE saved_connections ADD COLUMN ssh_port INTEGER",
             "ALTER TABLE saved_connections ADD COLUMN ssh_user TEXT",
             "ALTER TABLE saved_connections ADD COLUMN ssh_key_path TEXT",
+            "ALTER TABLE saved_connections ADD COLUMN save_password INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE saved_connections ADD COLUMN saved_password TEXT",
         ] {
             let _ = conn.execute(col_sql, []);
         }
@@ -192,10 +194,16 @@ impl HistoryStore {
             EnvTag::Staging => "staging",
             EnvTag::Prod => "prod",
         };
+        let save_pw = cfg.save_password.unwrap_or(true);
+        let pw_to_store = if save_pw {
+            cfg.password.as_deref().filter(|s| !s.is_empty())
+        } else {
+            None
+        };
         guard
             .execute(
-                "INSERT INTO saved_connections (id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect, ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_key_path, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, datetime('now', 'localtime'))
+                "INSERT INTO saved_connections (id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect, ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_key_path, save_password, saved_password, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, datetime('now', 'localtime'))
                  ON CONFLICT(id) DO UPDATE SET
                    name = excluded.name,
                    kind = excluded.kind,
@@ -211,6 +219,8 @@ impl HistoryStore {
                    ssh_port = excluded.ssh_port,
                    ssh_user = excluded.ssh_user,
                    ssh_key_path = excluded.ssh_key_path,
+                   save_password = excluded.save_password,
+                   saved_password = COALESCE(excluded.saved_password, CASE WHEN excluded.save_password = 1 THEN saved_connections.saved_password ELSE NULL END),
                    updated_at = datetime('now', 'localtime')",
                 params![
                     cfg.id,
@@ -227,7 +237,9 @@ impl HistoryStore {
                     cfg.ssh_host,
                     cfg.ssh_port.map(|p| p as i64),
                     cfg.ssh_user,
-                    cfg.ssh_key_path
+                    cfg.ssh_key_path,
+                    if save_pw { 1 } else { 0 },
+                    pw_to_store
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -239,7 +251,7 @@ impl HistoryStore {
         let mut stmt = guard
             .prepare(
                 "SELECT id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect,
-                        ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_key_path
+                        ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_key_path, save_password
                  FROM saved_connections ORDER BY name COLLATE NOCASE ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -276,6 +288,7 @@ impl HistoryStore {
                     ssh_port: r.get::<_, Option<i64>>(12)?.map(|p| p as u16),
                     ssh_user: r.get(13)?,
                     ssh_key_path: r.get(14)?,
+                    save_password: Some(r.get::<_, i64>(15).unwrap_or(1) != 0),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -285,6 +298,18 @@ impl HistoryStore {
             items.push(item.map_err(|e| e.to_string())?);
         }
         Ok(items)
+    }
+
+    pub fn get_connection_password(&self, id: &str) -> Option<String> {
+        let guard = self.conn.lock().ok()?;
+        guard
+            .query_row(
+                "SELECT saved_password FROM saved_connections WHERE id = ?1 AND save_password = 1",
+                params![id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
     }
 
     pub fn delete_connection(&self, id: &str) -> Result<(), String> {
