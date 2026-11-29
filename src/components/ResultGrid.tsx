@@ -65,11 +65,18 @@ export function ResultGrid({
   const [colOrder, setColOrder] = useState<number[]>([]);
   const [colWidths, setColWidths] = useState<Record<number, number>>({});
   const [dragColIdx, setDragColIdx] = useState<number | null>(null);
+  const [pinnedCols, setPinnedCols] = useState<number[]>([]);
+  const [hiddenCols, setHiddenCols] = useState<number[]>([]);
   const [rowHighlights, setRowHighlights] = useState<Record<number, HighlightColor>>({});
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     rowIdx: number;
+    colIdx: number;
+  } | null>(null);
+  const [headerMenu, setHeaderMenu] = useState<{
+    x: number;
+    y: number;
     colIdx: number;
   } | null>(null);
 
@@ -94,20 +101,40 @@ export function ResultGrid({
   useEffect(() => {
     setColOrder(columns.map((_, i) => i));
     setColWidths({});
+    setPinnedCols([]);
+    setHiddenCols([]);
     setRowHighlights({});
   }, [columns]);
 
   useEffect(() => {
-    if (!ctxMenu) return;
-    const close = () => setCtxMenu(null);
+    if (!ctxMenu && !headerMenu) return;
+    const close = () => {
+      setCtxMenu(null);
+      setHeaderMenu(null);
+    };
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
-  }, [ctxMenu]);
+  }, [ctxMenu, headerMenu]);
 
-  const orderedIndices = useMemo(
-    () => (colOrder.length === columns.length ? colOrder : columns.map((_, i) => i)),
-    [colOrder, columns]
-  );
+  const orderedIndices = useMemo(() => {
+    const base = colOrder.length === columns.length ? colOrder : columns.map((_, i) => i);
+    const visible = base.filter((idx) => !hiddenCols.includes(idx));
+    const pinned = visible.filter((idx) => pinnedCols.includes(idx));
+    const unpinned = visible.filter((idx) => !pinnedCols.includes(idx));
+    return [...pinned, ...unpinned];
+  }, [colOrder, columns, hiddenCols, pinnedCols]);
+
+  const pinnedLeftMap = useMemo(() => {
+    const map: Record<number, number> = {};
+    let left = 48;
+    for (const idx of orderedIndices) {
+      if (pinnedCols.includes(idx)) {
+        map[idx] = left;
+        left += colWidths[idx] ?? 160;
+      }
+    }
+    return map;
+  }, [orderedIndices, pinnedCols, colWidths]);
 
   const totalWidth = useMemo(
     () => 48 + orderedIndices.reduce((sum, idx) => sum + (colWidths[idx] ?? 160), 0),
@@ -201,13 +228,17 @@ export function ResultGrid({
     <div ref={parentRef} className="h-full w-full overflow-auto font-mono-code text-xs relative">
       <div style={{ minWidth: `${Math.max(totalWidth, 600)}px` }}>
         {/* Sticky Draggable & Resizable Header */}
-        <div className="sticky top-0 z-10 flex border-b border-zinc-800 bg-zinc-900/95 backdrop-blur font-semibold text-zinc-300">
-          <div className="w-12 shrink-0 px-2 py-1.5 border-r border-zinc-800 text-zinc-500 text-right">
+        <div className="sticky top-0 z-20 flex border-b border-zinc-800 bg-zinc-900/95 backdrop-blur font-semibold text-zinc-300">
+          <div className="sticky left-0 z-30 bg-zinc-900 w-12 shrink-0 px-2 py-1.5 border-r border-zinc-800 text-zinc-500 text-right">
             #
           </div>
           {orderedIndices.map((origIdx, posIdx) => {
             const col = columns[origIdx];
             const w = colWidths[origIdx] ?? 160;
+            const isPinned = pinnedCols.includes(origIdx);
+            const stickyStyle = isPinned
+              ? { width: `${w}px`, position: "sticky" as const, left: `${pinnedLeftMap[origIdx]}px`, zIndex: 25 }
+              : { width: `${w}px` };
             return (
               <div
                 key={`${col.name}-${origIdx}`}
@@ -216,13 +247,20 @@ export function ResultGrid({
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={() => handleDropColumn(posIdx)}
                 onClick={() => onSortColumn?.(col.name)}
-                style={{ width: `${w}px` }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCtxMenu(null);
+                  setHeaderMenu({ x: e.clientX, y: e.clientY, colIdx: origIdx });
+                }}
+                style={stickyStyle}
                 className={`relative shrink-0 px-2.5 py-1.5 border-r border-zinc-800 truncate flex items-center justify-between gap-1 ${
-                  onSortColumn ? "cursor-pointer hover:bg-zinc-800/70" : "cursor-grab"
-                }`}
-                title={`${col.name} (${col.data_type}) — Drag header to reorder, drag edge to resize`}
+                  isPinned ? "bg-zinc-900 border-r-sky-500/40" : ""
+                } ${onSortColumn ? "cursor-pointer hover:bg-zinc-800/70" : "cursor-grab"}`}
+                title={`${col.name} (${col.data_type}) — Right-click header for Stats/Pin/Hide, drag to reorder`}
               >
                 <span className="truncate flex items-center gap-1">
+                  {isPinned && <span className="text-sky-400 text-[10px]">📌</span>}
                   {col.name}
                   {fkByCol[col.name] && (
                     <span
@@ -286,7 +324,7 @@ export function ResultGrid({
                 }}
                 className={`flex items-center border-b border-zinc-800/70 cursor-pointer ${rowBgClass}`}
               >
-                <div className="w-12 shrink-0 px-2 py-1 border-r border-zinc-800/70 text-zinc-500 text-right tabular-nums">
+                <div className="sticky left-0 z-10 bg-zinc-950 w-12 shrink-0 px-2 py-1 border-r border-zinc-800/70 text-zinc-500 text-right tabular-nums">
                   {virtualRow.index + 1}
                 </div>
                 {orderedIndices.map((colIdx) => {
@@ -294,6 +332,10 @@ export function ResultGrid({
                   const w = colWidths[colIdx] ?? 160;
                   const colName = columns[colIdx]?.name ?? "";
                   const fk = fkByCol[colName];
+                  const isPinned = pinnedCols.includes(colIdx);
+                  const stickyCellStyle = isPinned
+                    ? { width: `${w}px`, position: "sticky" as const, left: `${pinnedLeftMap[colIdx]}px`, zIndex: 10 }
+                    : { width: `${w}px` };
                   const isEditing =
                     editingCell?.rowIdx === virtualRow.index && editingCell?.colIdx === colIdx;
                   const pending = getPendingEdit(virtualRow.index, colIdx);
@@ -301,10 +343,11 @@ export function ResultGrid({
                   return (
                     <div
                       key={colIdx}
-                      style={{ width: `${w}px` }}
+                      style={stickyCellStyle}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         onSelectRow(virtualRow.index);
+                        setHeaderMenu(null);
                         setCtxMenu({
                           x: e.clientX,
                           y: e.clientY,
@@ -332,8 +375,8 @@ export function ResultGrid({
                           : "Right-click for options"
                       }
                       className={`group shrink-0 px-2.5 py-1 border-r border-zinc-800/70 flex items-center justify-between gap-1 ${
-                        pending ? "bg-amber-500/15 text-amber-300" : ""
-                      }`}
+                        isPinned ? "bg-zinc-950 border-r-sky-500/30" : ""
+                      } ${pending ? "bg-amber-500/15 text-amber-300" : ""}`}
                     >
                       <div className="truncate flex-1">
                         {isEditing ? (
@@ -507,6 +550,75 @@ export function ResultGrid({
                 className="w-full text-left px-3 py-1.5 hover:bg-amber-500/15 text-amber-300 cursor-pointer"
               >
                 Set Cell to NULL
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Header Right-Click Context Menu */}
+      {headerMenu && columns[headerMenu.colIdx] && (
+        <div
+          style={{ left: headerMenu.x, top: headerMenu.y }}
+          className="fixed z-50 w-52 rounded-md border border-zinc-800 bg-zinc-900 shadow-2xl py-1 text-xs font-sans"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {onProfileColumn && (
+            <button
+              onClick={() => {
+                onProfileColumn(headerMenu.colIdx);
+                setHeaderMenu(null);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-amber-300 cursor-pointer"
+            >
+              Column Stats: {columns[headerMenu.colIdx].name}
+            </button>
+          )}
+          <button
+            onClick={() => {
+              const idx = headerMenu.colIdx;
+              setPinnedCols((prev) =>
+                prev.includes(idx) ? prev.filter((c) => c !== idx) : [...prev, idx]
+              );
+              setHeaderMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-sky-300 cursor-pointer"
+          >
+            {pinnedCols.includes(headerMenu.colIdx) ? "Unpin Column" : "Pin Column to Left 📌"}
+          </button>
+          <button
+            onClick={() => {
+              const idx = headerMenu.colIdx;
+              setHiddenCols((prev) => (prev.includes(idx) ? prev : [...prev, idx]));
+              setPinnedCols((prev) => prev.filter((c) => c !== idx));
+              setHeaderMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+          >
+            Hide Column
+          </button>
+          {hiddenCols.length > 0 && (
+            <button
+              onClick={() => {
+                setHiddenCols([]);
+                setHeaderMenu(null);
+              }}
+              className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-emerald-300 cursor-pointer"
+            >
+              Show All Hidden ({hiddenCols.length})
+            </button>
+          )}
+          {onSortColumn && (
+            <>
+              <div className="my-1 border-t border-zinc-800" />
+              <button
+                onClick={() => {
+                  onSortColumn(columns[headerMenu.colIdx].name);
+                  setHeaderMenu(null);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+              >
+                Toggle Sort ({columns[headerMenu.colIdx].name})
               </button>
             </>
           )}

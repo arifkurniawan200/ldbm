@@ -227,7 +227,78 @@ export default function App() {
   } | null>(null);
   const [pendingEdits, setPendingEdits] = useState<PendingCellEdit[]>([]);
   const [cmdSearch, setCmdSearch] = useState("");
+  const [gridSearch, setGridSearch] = useState("");
+  const [editorHeight, setEditorHeight] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ldbm_layout_v1") || "{}");
+      return typeof saved.editorHeight === "number" ? saved.editorHeight : 176;
+    } catch {
+      return 176;
+    }
+  });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ldbm_layout_v1") || "{}");
+      return typeof saved.sidebarWidth === "number" ? saved.sidebarWidth : 240;
+    } catch {
+      return 240;
+    }
+  });
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("ldbm_layout_v1") || "{}");
+      return typeof saved.inspectorWidth === "number" ? saved.inspectorWidth : 288;
+    } catch {
+      return 288;
+    }
+  });
   const filterInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    localStorage.setItem(
+      "ldbm_layout_v1",
+      JSON.stringify({ editorHeight, sidebarWidth, inspectorWidth })
+    );
+  }, [editorHeight, sidebarWidth, inspectorWidth]);
+
+  const startResizeEditor = (startY: number) => {
+    const startH = editorHeight;
+    const onMove = (ev: MouseEvent) => {
+      setEditorHeight(Math.min(560, Math.max(72, startH + (ev.clientY - startY))));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startResizeSidebar = (startX: number) => {
+    const startW = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      setSidebarWidth(Math.min(440, Math.max(180, startW + (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startResizeInspector = (startX: number) => {
+    const startW = inspectorWidth;
+    const onMove = (ev: MouseEvent) => {
+      setInspectorWidth(Math.min(540, Math.max(220, startW - (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const activeConn = useMemo(
     () => connections.find((c) => c.id === activeConnId) ?? null,
@@ -238,6 +309,38 @@ export default function App() {
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
     [tabs, activeTabId]
   );
+
+  const filteredGridRows = useMemo(() => {
+    const q = gridSearch.trim().toLowerCase();
+    if (!q) return activeTab.rows;
+    return activeTab.rows.filter((row) =>
+      row.some((cell) => formatCellText(cell).toLowerCase().includes(q))
+    );
+  }, [activeTab.rows, gridSearch]);
+
+  const applySqlTemplate = (tpl: string) => {
+    if (!tpl) return;
+    const tbl = activeTab.sourceTable || tables[0]?.name || "table_name";
+    const col = activeTab.columns[0]?.name || "column_name";
+    const q = activeConn?.kind === "mysql" ? "`" : '"';
+    const ref =
+      activeConn?.kind === "postgres" && activeSchema
+        ? `${q}${activeSchema}${q}.${q}${tbl}${q}`
+        : `${q}${tbl}${q}`;
+    let sql = "";
+    if (tpl === "count_group") {
+      sql = `SELECT ${q}${col}${q}, COUNT(*) AS total\nFROM ${ref}\nGROUP BY ${q}${col}${q}\nORDER BY total DESC\nLIMIT 50;`;
+    } else if (tpl === "duplicates") {
+      sql = `SELECT ${q}${col}${q}, COUNT(*) AS dup_count\nFROM ${ref}\nGROUP BY ${q}${col}${q}\nHAVING COUNT(*) > 1\nORDER BY dup_count DESC;`;
+    } else if (tpl === "null_check") {
+      sql = `SELECT COUNT(*) AS total_rows,\n  SUM(CASE WHEN ${q}${col}${q} IS NULL THEN 1 ELSE 0 END) AS null_rows\nFROM ${ref};`;
+    } else if (tpl === "top_10") {
+      sql = `SELECT *\nFROM ${ref}\nLIMIT 10;`;
+    }
+    if (sql) {
+      updateTab(activeTab.id, { sql });
+    }
+  };
 
   useEffect(() => {
     const compact = tabs.map((t) => ({
@@ -994,7 +1097,19 @@ export default function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Left Sidebar */}
         {showSidebar && (
-          <aside className="w-60 shrink-0 border-r border-zinc-800 bg-zinc-900/50 flex flex-col min-h-0">
+          <aside
+            style={{ width: `${sidebarWidth}px` }}
+            className="relative shrink-0 border-r border-zinc-800 bg-zinc-900/50 flex flex-col min-h-0"
+          >
+            <div
+              onMouseDown={(e) => {
+                e.preventDefault();
+                startResizeSidebar(e.clientX);
+              }}
+              onDoubleClick={() => setSidebarWidth(240)}
+              title="Drag to resize sidebar (double-click to reset)"
+              className="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-sky-500/60 z-20"
+            />
             <div className="p-2 border-b border-zinc-800 flex items-center justify-between text-xs">
               <span className="font-semibold text-zinc-400 uppercase tracking-wider text-[11px]">
                 Connections
@@ -1300,6 +1415,21 @@ export default function App() {
               >
                 <BookmarkPlus className="w-3 h-3" /> Save
               </button>
+              <select
+                value=""
+                onChange={(e) => {
+                  applySqlTemplate(e.target.value);
+                  e.target.value = "";
+                }}
+                className="px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 cursor-pointer"
+                title="Insert SQL Query Template"
+              >
+                <option value="">Templates…</option>
+                <option value="count_group">COUNT(*) GROUP BY</option>
+                <option value="duplicates">Find Duplicates</option>
+                <option value="null_check">NULL Check</option>
+                <option value="top_10">TOP 10 Rows</option>
+              </select>
               {activeTab.elapsedMs !== null && (
                 <span className="font-mono-code text-zinc-400 ml-1">
                   {activeTab.rows.length} rows • {activeTab.elapsedMs} ms
@@ -1403,7 +1533,7 @@ export default function App() {
 
           {/* Split Editor + Result Grid */}
           <div className="flex-1 flex flex-col min-h-0">
-            <div className="h-44 border-b border-zinc-800 shrink-0">
+            <div style={{ height: `${editorHeight}px` }} className="shrink-0">
               <SqlEditor
                 value={activeTab.sql}
                 onChange={(sql) => updateTab(activeTab.id, { sql })}
@@ -1416,6 +1546,19 @@ export default function App() {
                 errorLine={errorLoc?.line ?? null}
                 jumpToLocation={jumpToLoc}
               />
+            </div>
+
+            {/* Draggable Editor/Result Splitter */}
+            <div
+              onMouseDown={(e) => {
+                e.preventDefault();
+                startResizeEditor(e.clientY);
+              }}
+              onDoubleClick={() => setEditorHeight(176)}
+              title="Drag to resize SQL Editor & Result height (double-click to reset)"
+              className="h-1.5 shrink-0 border-y border-zinc-800 bg-zinc-900/60 hover:bg-sky-500/40 cursor-row-resize flex items-center justify-center group transition-colors"
+            >
+              <div className="w-10 h-0.5 rounded bg-zinc-700 group-hover:bg-sky-300" />
             </div>
 
             {activeTab.error && (
@@ -1537,36 +1680,49 @@ export default function App() {
                   <GitCompare className="w-3 h-3" /> Compare
                 </button>
               </div>
-              {activeTab.sourceTable && resultViewTab === "results" && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleApplyTableFilter();
-                  }}
-                  className="flex items-center gap-1.5 flex-1 max-w-md"
-                >
-                  <span className="font-mono-code text-[11px] text-zinc-500">WHERE</span>
-                  <input
-                    value={whereFilter}
-                    onChange={(e) => setWhereFilter(e.target.value)}
-                    placeholder="e.g. id > 10 AND status = 'active'"
-                    className="flex-1 px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 font-mono-code text-[11px] text-zinc-200 focus:outline-none focus:border-sky-500"
-                  />
-                  <button
-                    type="submit"
-                    className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+              <div className="flex items-center gap-2">
+                {resultViewTab === "results" && activeTab.rows.length > 0 && (
+                  <div className="relative">
+                    <Search className="w-3 h-3 text-zinc-500 absolute left-2 top-1.5" />
+                    <input
+                      value={gridSearch}
+                      onChange={(e) => setGridSearch(e.target.value)}
+                      placeholder="Quick find in grid..."
+                      className="pl-6 pr-2 py-0.5 w-40 rounded bg-zinc-950 border border-zinc-800 text-[11px] text-zinc-200 focus:outline-none focus:border-sky-500"
+                    />
+                  </div>
+                )}
+                {activeTab.sourceTable && resultViewTab === "results" && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleApplyTableFilter();
+                    }}
+                    className="flex items-center gap-1.5 flex-1 max-w-md"
                   >
-                    Filter
-                  </button>
-                </form>
-              )}
+                    <span className="font-mono-code text-[11px] text-zinc-500">WHERE</span>
+                    <input
+                      value={whereFilter}
+                      onChange={(e) => setWhereFilter(e.target.value)}
+                      placeholder="e.g. id > 10 AND status = 'active'"
+                      className="flex-1 px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800 font-mono-code text-[11px] text-zinc-200 focus:outline-none focus:border-sky-500"
+                    />
+                    <button
+                      type="submit"
+                      className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                    >
+                      Filter
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
 
             <div className="flex-1 min-h-0">
               {resultViewTab === "results" ? (
                 <ResultGrid
                   columns={activeTab.columns}
-                  rows={activeTab.rows}
+                  rows={filteredGridRows}
                   selectedRowIdx={selectedRowIdx}
                   onSelectRow={setSelectedRowIdx}
                   editable={Boolean(activeTab.sourceTable)}
@@ -1634,7 +1790,19 @@ export default function App() {
 
         {/* Right Inspector (Row JSON / Structure / Indexes / DDL) */}
         {showInspector && (
-          <aside className="w-72 shrink-0 border-l border-zinc-800 bg-zinc-900/50 flex flex-col min-h-0">
+          <aside
+            style={{ width: `${inspectorWidth}px` }}
+            className="relative shrink-0 border-l border-zinc-800 bg-zinc-900/50 flex flex-col min-h-0"
+          >
+            <div
+              onMouseDown={(e) => {
+                e.preventDefault();
+                startResizeInspector(e.clientX);
+              }}
+              onDoubleClick={() => setInspectorWidth(288)}
+              title="Drag to resize inspector (double-click to reset)"
+              className="absolute left-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-sky-500/60 z-20"
+            />
             <div className="h-8 px-1.5 border-b border-zinc-800 flex items-center gap-0.5 text-[11px] font-semibold overflow-x-auto">
               {(["json", "structure", "indexes", "ddl"] as const).map((tabKey) => (
                 <button
