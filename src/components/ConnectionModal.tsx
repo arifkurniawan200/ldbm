@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Database, FolderOpen, X } from "lucide-react";
+import { Database, FolderOpen, Shield, X } from "lucide-react";
 import { isTauriRuntime, testConnection } from "../services/ipc";
 import type { ConnectionConfig, DbKind, EnvTag } from "../types/db";
 
@@ -26,6 +26,13 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
   const [autoConnect, setAutoConnect] = useState<boolean>(
     initialConfig?.auto_connect ?? false
   );
+  const [sshEnabled, setSshEnabled] = useState<boolean>(
+    initialConfig?.ssh_enabled ?? false
+  );
+  const [sshHost, setSshHost] = useState(initialConfig?.ssh_host ?? "");
+  const [sshPort, setSshPort] = useState(initialConfig?.ssh_port ?? 22);
+  const [sshUser, setSshUser] = useState(initialConfig?.ssh_user ?? "ubuntu");
+  const [sshKeyPath, setSshKeyPath] = useState(initialConfig?.ssh_key_path ?? "");
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [testing, setTesting] = useState(false);
 
@@ -41,6 +48,11 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
     password: kind !== "sqlite" && password ? password : undefined,
     ssl_mode: kind !== "sqlite" ? sslMode : undefined,
     auto_connect: autoConnect,
+    ssh_enabled: kind !== "sqlite" ? sshEnabled : false,
+    ssh_host: kind !== "sqlite" && sshEnabled ? sshHost.trim() : undefined,
+    ssh_port: kind !== "sqlite" && sshEnabled ? sshPort : undefined,
+    ssh_user: kind !== "sqlite" && sshEnabled ? sshUser.trim() : undefined,
+    ssh_key_path: kind !== "sqlite" && sshEnabled && sshKeyPath.trim() ? sshKeyPath.trim() : undefined,
   });
 
   const handleKindChange = (nextKind: DbKind) => {
@@ -51,6 +63,9 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
     } else if (nextKind === "postgres") {
       setPort(5432);
       setUsername("postgres");
+    } else if (nextKind === "mssql") {
+      setPort(1433);
+      setUsername("sa");
     }
   };
 
@@ -65,6 +80,14 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
     });
     if (typeof selected === "string") {
       setDatabase(selected);
+    }
+  };
+
+  const handleBrowseSshKey = async () => {
+    if (!isTauriRuntime()) return;
+    const selected = await open({ multiple: false });
+    if (typeof selected === "string") {
+      setSshKeyPath(selected);
     }
   };
 
@@ -89,8 +112,8 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-md rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl overflow-hidden text-xs">
-        <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
+      <div className="w-full max-w-md max-h-[90vh] flex flex-col rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl overflow-hidden text-xs">
+        <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 font-semibold text-sm">
             <Database className="w-4 h-4 text-sky-400" />
             {isEdit ? "Edit Database Connection" : "New Database Connection"}
@@ -100,7 +123,7 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-4 space-y-3">
+        <form onSubmit={handleSubmit} className="p-4 space-y-3 overflow-y-auto">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-zinc-400 mb-1">Engine</label>
@@ -112,6 +135,7 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
                 <option value="sqlite">SQLite</option>
                 <option value="postgres">PostgreSQL</option>
                 <option value="mysql">MySQL / MariaDB</option>
+                <option value="mssql">SQL Server (MSSQL)</option>
               </select>
             </div>
             <div>
@@ -198,7 +222,7 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
                 </div>
                 <div>
                   <label className="block text-zinc-400 mb-1">
-                    Password {isEdit && <span className="text-zinc-500">(leave blank to keep)</span>}
+                    Password {isEdit && <span className="text-zinc-500">(blank = keep)</span>}
                   </label>
                   <input
                     type="password"
@@ -218,6 +242,62 @@ export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionMo
                   <option value="disable">Disable (Local / Private Network)</option>
                   <option value="require">Require TLS (Cloud / Neon / Supabase / RDS)</option>
                 </select>
+              </div>
+
+              {/* SSH Tunneling Section */}
+              <div className="p-2.5 rounded border border-zinc-800 bg-zinc-950/60 space-y-2">
+                <label className="flex items-center gap-2 text-zinc-200 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sshEnabled}
+                    onChange={(e) => setSshEnabled(e.target.checked)}
+                    className="accent-sky-500"
+                  />
+                  <Shield className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Use SSH Tunnel (Bastion)</span>
+                </label>
+                {sshEnabled && (
+                  <div className="space-y-2 pt-1">
+                    <div className="grid grid-cols-3 gap-2">
+                      <div className="col-span-2">
+                        <input
+                          value={sshHost}
+                          onChange={(e) => setSshHost(e.target.value)}
+                          placeholder="SSH Host (e.g. bastion.corp.com)"
+                          className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-800 focus:outline-none focus:border-sky-500"
+                        />
+                      </div>
+                      <input
+                        type="number"
+                        value={sshPort}
+                        onChange={(e) => setSshPort(Number(e.target.value))}
+                        placeholder="22"
+                        className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-800 focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
+                    <input
+                      value={sshUser}
+                      onChange={(e) => setSshUser(e.target.value)}
+                      placeholder="SSH Username (e.g. ubuntu)"
+                      className="w-full px-2 py-1 rounded bg-zinc-900 border border-zinc-800 focus:outline-none focus:border-sky-500"
+                    />
+                    <div className="flex gap-1.5">
+                      <input
+                        value={sshKeyPath}
+                        onChange={(e) => setSshKeyPath(e.target.value)}
+                        placeholder="Private Key Path (optional, uses ~/.ssh)"
+                        className="flex-1 px-2 py-1 rounded bg-zinc-900 border border-zinc-800 focus:outline-none focus:border-sky-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleBrowseSshKey}
+                        className="px-2 py-1 rounded border border-zinc-800 bg-zinc-900 hover:bg-zinc-800 cursor-pointer"
+                      >
+                        Key...
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}

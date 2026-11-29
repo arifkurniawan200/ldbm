@@ -1,4 +1,4 @@
-export type DbKind = "sqlite" | "postgres" | "mysql";
+export type DbKind = "sqlite" | "postgres" | "mysql" | "mssql";
 export type EnvTag = "dev" | "staging" | "prod";
 
 export interface ConnectionConfig {
@@ -13,6 +13,19 @@ export interface ConnectionConfig {
   password?: string;
   ssl_mode?: "disable" | "require";
   auto_connect?: boolean;
+  ssh_enabled?: boolean;
+  ssh_host?: string;
+  ssh_port?: number;
+  ssh_user?: string;
+  ssh_key_path?: string;
+}
+
+export interface ScriptMessage {
+  id: string;
+  sql: string;
+  status: "ok" | "error";
+  detail: string;
+  elapsedMs: number;
 }
 
 export interface ServerInfo {

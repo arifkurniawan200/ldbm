@@ -64,6 +64,16 @@ impl HistoryStore {
         )
         .map_err(|e| e.to_string())?;
 
+        for col_sql in [
+            "ALTER TABLE saved_connections ADD COLUMN ssh_enabled INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE saved_connections ADD COLUMN ssh_host TEXT",
+            "ALTER TABLE saved_connections ADD COLUMN ssh_port INTEGER",
+            "ALTER TABLE saved_connections ADD COLUMN ssh_user TEXT",
+            "ALTER TABLE saved_connections ADD COLUMN ssh_key_path TEXT",
+        ] {
+            let _ = conn.execute(col_sql, []);
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -175,6 +185,7 @@ impl HistoryStore {
             DbKind::Sqlite => "sqlite",
             DbKind::Postgres => "postgres",
             DbKind::Mysql => "mysql",
+            DbKind::Mssql => "mssql",
         };
         let env_str = match cfg.env {
             EnvTag::Dev => "dev",
@@ -183,8 +194,8 @@ impl HistoryStore {
         };
         guard
             .execute(
-                "INSERT INTO saved_connections (id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now', 'localtime'))
+                "INSERT INTO saved_connections (id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect, ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_key_path, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, datetime('now', 'localtime'))
                  ON CONFLICT(id) DO UPDATE SET
                    name = excluded.name,
                    kind = excluded.kind,
@@ -195,6 +206,11 @@ impl HistoryStore {
                    username = excluded.username,
                    ssl_mode = excluded.ssl_mode,
                    auto_connect = excluded.auto_connect,
+                   ssh_enabled = excluded.ssh_enabled,
+                   ssh_host = excluded.ssh_host,
+                   ssh_port = excluded.ssh_port,
+                   ssh_user = excluded.ssh_user,
+                   ssh_key_path = excluded.ssh_key_path,
                    updated_at = datetime('now', 'localtime')",
                 params![
                     cfg.id,
@@ -206,7 +222,12 @@ impl HistoryStore {
                     cfg.database,
                     cfg.username,
                     cfg.ssl_mode,
-                    if cfg.auto_connect.unwrap_or(false) { 1 } else { 0 }
+                    if cfg.auto_connect.unwrap_or(false) { 1 } else { 0 },
+                    if cfg.ssh_enabled.unwrap_or(false) { 1 } else { 0 },
+                    cfg.ssh_host,
+                    cfg.ssh_port.map(|p| p as i64),
+                    cfg.ssh_user,
+                    cfg.ssh_key_path
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -217,7 +238,8 @@ impl HistoryStore {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = guard
             .prepare(
-                "SELECT id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect
+                "SELECT id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect,
+                        ssh_enabled, ssh_host, ssh_port, ssh_user, ssh_key_path
                  FROM saved_connections ORDER BY name COLLATE NOCASE ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -229,6 +251,7 @@ impl HistoryStore {
                 let kind = match kind_str.as_str() {
                     "postgres" => DbKind::Postgres,
                     "mysql" => DbKind::Mysql,
+                    "mssql" => DbKind::Mssql,
                     _ => DbKind::Sqlite,
                 };
                 let env = match env_str.as_str() {
@@ -248,6 +271,11 @@ impl HistoryStore {
                     password: None,
                     ssl_mode: r.get(8)?,
                     auto_connect: Some(r.get::<_, i64>(9)? != 0),
+                    ssh_enabled: Some(r.get::<_, i64>(10)? != 0),
+                    ssh_host: r.get(11)?,
+                    ssh_port: r.get::<_, Option<i64>>(12)?.map(|p| p as u16),
+                    ssh_user: r.get(13)?,
+                    ssh_key_path: r.get(14)?,
                 })
             })
             .map_err(|e| e.to_string())?;

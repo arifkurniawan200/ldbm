@@ -1,3 +1,4 @@
+pub mod mssql;
 pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
@@ -36,6 +37,7 @@ pub enum DbKind {
     Sqlite,
     Postgres,
     Mysql,
+    Mssql,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,6 +63,16 @@ pub struct ConnectionConfig {
     pub ssl_mode: Option<String>,
     #[serde(default)]
     pub auto_connect: Option<bool>,
+    #[serde(default)]
+    pub ssh_enabled: Option<bool>,
+    #[serde(default)]
+    pub ssh_host: Option<String>,
+    #[serde(default)]
+    pub ssh_port: Option<u16>,
+    #[serde(default)]
+    pub ssh_user: Option<String>,
+    #[serde(default)]
+    pub ssh_key_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { CellValue, ColumnMeta, PendingCellEdit } from "../types/db";
 
@@ -8,6 +8,7 @@ interface ResultGridProps {
   selectedRowIdx: number | null;
   onSelectRow: (idx: number) => void;
   editable?: boolean;
+  sourceTable?: string;
   pendingEdits?: PendingCellEdit[];
   onStageEdit?: (edit: PendingCellEdit) => void;
   sortCol?: string | null;
@@ -36,6 +37,7 @@ export function ResultGrid({
   selectedRowIdx,
   onSelectRow,
   editable = false,
+  sourceTable,
   pendingEdits = [],
   onStageEdit,
   sortCol = null,
@@ -45,6 +47,19 @@ export function ResultGrid({
   const parentRef = useRef<HTMLDivElement>(null);
   const [editingCell, setEditingCell] = useState<{ rowIdx: number; colIdx: number } | null>(null);
   const [draftValue, setDraftValue] = useState("");
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    rowIdx: number;
+    colIdx: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [ctxMenu]);
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -76,8 +91,31 @@ export function ResultGrid({
     setEditingCell(null);
   };
 
+  const copyRowJson = (rowIdx: number) => {
+    const obj: Record<string, unknown> = {};
+    columns.forEach((col, i) => {
+      const c = rows[rowIdx]?.[i];
+      obj[col.name] = !c || c.type === "Null" ? null : c.type === "Bool" || c.type === "Int" || c.type === "Float" ? c.value : formatCellText(c);
+    });
+    navigator.clipboard.writeText(JSON.stringify(obj, null, 2));
+  };
+
+  const copyRowSqlInsert = (rowIdx: number) => {
+    const tbl = sourceTable || "table_name";
+    const colsStr = columns.map((c) => `"${c.name}"`).join(", ");
+    const vals = columns
+      .map((_, i) => {
+        const c = rows[rowIdx]?.[i];
+        if (!c || c.type === "Null") return "NULL";
+        if (c.type === "Int" || c.type === "Float" || c.type === "Bool") return String(c.value);
+        return `'${formatCellText(c).replace(/'/g, "''")}'`;
+      })
+      .join(", ");
+    navigator.clipboard.writeText(`INSERT INTO "${tbl}" (${colsStr}) VALUES (${vals});`);
+  };
+
   return (
-    <div ref={parentRef} className="h-full w-full overflow-auto font-mono-code text-xs">
+    <div ref={parentRef} className="h-full w-full overflow-auto font-mono-code text-xs relative">
       <div style={{ minWidth: `${Math.max(columns.length * 150 + 48, 600)}px` }}>
         {/* Sticky Header */}
         <div className="sticky top-0 z-10 flex border-b border-zinc-800 bg-zinc-900/95 backdrop-blur font-semibold text-zinc-300">
@@ -147,6 +185,16 @@ export function ResultGrid({
                   return (
                     <div
                       key={colIdx}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        onSelectRow(virtualRow.index);
+                        setCtxMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          rowIdx: virtualRow.index,
+                          colIdx,
+                        });
+                      }}
                       onDoubleClick={(e) => {
                         if (!editable) return;
                         e.stopPropagation();
@@ -159,7 +207,7 @@ export function ResultGrid({
                             : formatCellText(cell)
                         );
                       }}
-                      title={editable ? "Double-click to edit inline" : undefined}
+                      title={editable ? "Double-click to edit, Right-click for options" : "Right-click for options"}
                       className={`w-40 shrink-0 px-2.5 py-1 border-r border-zinc-800/70 truncate ${
                         pending ? "bg-amber-500/15 text-amber-300" : ""
                       }`}
@@ -200,6 +248,63 @@ export function ResultGrid({
           })}
         </div>
       </div>
+
+      {/* Right-Click Context Menu */}
+      {ctxMenu && (
+        <div
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          className="fixed z-50 w-48 rounded-md border border-zinc-800 bg-zinc-900 shadow-2xl py-1 text-xs font-sans"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => {
+              const cell = rows[ctxMenu.rowIdx]?.[ctxMenu.colIdx];
+              if (cell) navigator.clipboard.writeText(formatCellText(cell));
+              setCtxMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+          >
+            Copy Cell Value
+          </button>
+          <button
+            onClick={() => {
+              copyRowJson(ctxMenu.rowIdx);
+              setCtxMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+          >
+            Copy Row as JSON
+          </button>
+          <button
+            onClick={() => {
+              copyRowSqlInsert(ctxMenu.rowIdx);
+              setCtxMenu(null);
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-zinc-800 text-zinc-200 cursor-pointer"
+          >
+            Copy Row as SQL INSERT
+          </button>
+          {editable && onStageEdit && columns[ctxMenu.colIdx] && (
+            <>
+              <div className="my-1 border-t border-zinc-800" />
+              <button
+                onClick={() => {
+                  onStageEdit({
+                    rowIdx: ctxMenu.rowIdx,
+                    colIdx: ctxMenu.colIdx,
+                    columnName: columns[ctxMenu.colIdx].name,
+                    newValue: "NULL",
+                  });
+                  setCtxMenu(null);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-amber-500/15 text-amber-300 cursor-pointer"
+              >
+                Set Cell to NULL
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

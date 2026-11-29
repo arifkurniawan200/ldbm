@@ -13,9 +13,22 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let app_data = app.path().app_data_dir().ok();
-            let history = app_data.and_then(|dir| HistoryStore::open(dir).ok());
-            app.manage(AppState::new(history));
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let is_portable = exe_dir
+                .as_ref()
+                .map(|d| d.join("portable.flag").exists() || d.join("ldbm.portable").exists())
+                .unwrap_or(false);
+
+            let data_dir = if is_portable {
+                exe_dir.map(|d| d.join("data"))
+            } else {
+                app.path().app_data_dir().ok()
+            };
+
+            let history = data_dir.and_then(|dir| HistoryStore::open(dir).ok());
+            app.manage(AppState::new(history, is_portable));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -43,6 +56,7 @@ pub fn run() {
             commands::list_connection_configs,
             commands::delete_connection_config,
             commands::reconnect_db,
+            commands::is_portable_mode,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LDBM application");

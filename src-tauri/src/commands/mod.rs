@@ -36,7 +36,43 @@ pub async fn connect_db(
     state: State<'_, AppState>,
     config: ConnectionConfig,
 ) -> Result<ServerInfo, DbError> {
-    let resolved = with_stored_secret(config);
+    let mut resolved = with_stored_secret(config);
+    state.ssh_tunnels.write().await.remove(&resolved.id);
+
+    if resolved.ssh_enabled.unwrap_or(false) {
+        let ssh_host = resolved
+            .ssh_host
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| DbError::Connection("SSH host is required when SSH tunnel is enabled".into()))?;
+        let ssh_port = resolved.ssh_port.unwrap_or(22);
+        let ssh_user = resolved
+            .ssh_user
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| DbError::Connection("SSH username is required".into()))?;
+        let remote_host = resolved.host.as_deref().unwrap_or("127.0.0.1");
+        let remote_port = resolved.port.unwrap_or(5432);
+
+        let tunnel = security::ssh::SshTunnelHandle::start(
+            ssh_host,
+            ssh_port,
+            ssh_user,
+            resolved.ssh_key_path.as_deref(),
+            remote_host,
+            remote_port,
+        )
+        .map_err(DbError::Connection)?;
+
+        resolved.host = Some("127.0.0.1".to_string());
+        resolved.port = Some(tunnel.local_port);
+        state
+            .ssh_tunnels
+            .write()
+            .await
+            .insert(resolved.id.clone(), tunnel);
+    }
+
     let engine = AppState::build_engine(&resolved);
     let info = engine.test_connection().await?;
     state
@@ -59,6 +95,7 @@ pub async fn disconnect_db(
 ) -> Result<(), DbError> {
     state.connections.write().await.remove(&connection_id);
     state.connection_names.write().await.remove(&connection_id);
+    state.ssh_tunnels.write().await.remove(&connection_id);
     Ok(())
 }
 
@@ -342,6 +379,7 @@ pub async fn delete_connection_config(
 ) -> Result<(), DbError> {
     state.connections.write().await.remove(&connection_id);
     state.connection_names.write().await.remove(&connection_id);
+    state.ssh_tunnels.write().await.remove(&connection_id);
     let _ = security::delete_secret(&connection_id);
     if let Some(history) = &state.history {
         history
@@ -357,5 +395,11 @@ pub async fn reconnect_db(
     config: ConnectionConfig,
 ) -> Result<ServerInfo, DbError> {
     state.connections.write().await.remove(&config.id);
+    state.ssh_tunnels.write().await.remove(&config.id);
     connect_db(state, config).await
+}
+
+#[tauri::command]
+pub fn is_portable_mode(state: State<'_, AppState>) -> bool {
+    state.is_portable
 }

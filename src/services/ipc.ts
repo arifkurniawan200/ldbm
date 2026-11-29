@@ -273,3 +273,8 @@ export async function reconnectDb(config: ConnectionConfig): Promise<ServerInfo>
   }
   return invoke<ServerInfo>("reconnect_db", { config });
 }
+
+export async function isPortableMode(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("is_portable_mode");
+}

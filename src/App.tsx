@@ -24,6 +24,7 @@ import {
   Sun,
   Table2,
   Trash2,
+  Upload,
   Wand2,
   X,
   Zap,
@@ -32,6 +33,7 @@ import { ConnectionModal } from "./components/ConnectionModal";
 import { ErdModal } from "./components/ErdModal";
 import { ExplainView } from "./components/ExplainView";
 import { HistoryModal } from "./components/HistoryModal";
+import { ImportCsvModal } from "./components/ImportCsvModal";
 import { ResultChart } from "./components/ResultChart";
 import { formatCellText, ResultGrid } from "./components/ResultGrid";
 import { SchemaDiffModal } from "./components/SchemaDiffModal";
@@ -46,6 +48,7 @@ import {
   exportResultToFile,
   getTableColumns,
   getTableDdl,
+  isPortableMode,
   listConnectionConfigs,
   listIndexes,
   listSchemas,
@@ -59,10 +62,38 @@ import type {
   ExplainReport,
   PendingCellEdit,
   QueryTab,
+  ScriptMessage,
   TableMeta,
 } from "./types/db";
 
 const STORAGE_KEY = "ldbm_connections_v1";
+
+function splitSqlStatements(sql: string): string[] {
+  const stmts: string[] = [];
+  let cur = "";
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'" && !inDouble) {
+      if (sql[i + 1] === "'") {
+        cur += "''";
+        i++;
+        continue;
+      }
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+    } else if (ch === ";" && !inSingle && !inDouble) {
+      if (cur.trim()) stmts.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) stmts.push(cur.trim());
+  return stmts;
+}
 
 function createTab(idx: number, sql = "SELECT 1 AS hello;"): QueryTab {
   return {
@@ -112,9 +143,12 @@ export default function App() {
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showErdModal, setShowErdModal] = useState(false);
   const [showSchemaDiff, setShowSchemaDiff] = useState(false);
+  const [showImportCsv, setShowImportCsv] = useState(false);
+  const [isPortable, setIsPortable] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
   const [showSqlPreview, setShowSqlPreview] = useState(false);
-  const [resultViewTab, setResultViewTab] = useState<"results" | "explain" | "chart">("results");
+  const [resultViewTab, setResultViewTab] = useState<"results" | "messages" | "explain" | "chart">("results");
+  const [scriptMessages, setScriptMessages] = useState<ScriptMessage[]>([]);
   const [explainReport, setExplainReport] = useState<ExplainReport | null>(null);
   const [explaining, setExplaining] = useState(false);
   const [whereFilter, setWhereFilter] = useState("");
@@ -147,6 +181,7 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
+        setIsPortable(await isPortableMode());
         const stored = await listConnectionConfigs();
         if (stored.length > 0) {
           setConnections(stored);
@@ -318,9 +353,13 @@ export default function App() {
       return;
     }
 
+    const statements = splitSqlStatements(sqlToRun);
+    if (statements.length === 0) return;
+
     const targetTabId = activeTab.id;
     const queryId = crypto.randomUUID();
     setSelectedRowIdx(null);
+    setScriptMessages([]);
     updateTab(targetTabId, {
       isRunning: true,
       activeQueryId: queryId,
@@ -332,25 +371,57 @@ export default function App() {
     });
 
     try {
-      await executeQueryStream(activeConnId, queryId, sqlToRun, limit, (chunk) => {
-        if (chunk.event === "Columns") {
-          updateTab(targetTabId, { columns: chunk.data.columns });
-        } else if (chunk.event === "Rows") {
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.id === targetTabId ? { ...t, rows: [...t.rows, ...chunk.data.rows] } : t
-            )
-          );
-        } else if (chunk.event === "Done") {
-          updateTab(targetTabId, {
-            isRunning: false,
-            activeQueryId: undefined,
-            elapsedMs: chunk.data.elapsed_ms,
-            affectedRows: chunk.data.affected_rows,
-          });
-        }
-      });
+      const msgs: ScriptMessage[] = [];
+      for (const stmt of statements) {
+        let stmtRows = 0;
+        let stmtAffected: number | null = null;
+        let stmtElapsed = 0;
+
+        await executeQueryStream(activeConnId, queryId, stmt, limit, (chunk) => {
+          if (chunk.event === "Columns") {
+            updateTab(targetTabId, { columns: chunk.data.columns, rows: [] });
+          } else if (chunk.event === "Rows") {
+            stmtRows += chunk.data.rows.length;
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.id === targetTabId ? { ...t, rows: [...t.rows, ...chunk.data.rows] } : t
+              )
+            );
+          } else if (chunk.event === "Done") {
+            stmtElapsed = chunk.data.elapsed_ms;
+            stmtAffected = chunk.data.affected_rows;
+            updateTab(targetTabId, {
+              elapsedMs: chunk.data.elapsed_ms,
+              affectedRows: chunk.data.affected_rows,
+            });
+          }
+        });
+
+        msgs.push({
+          id: crypto.randomUUID(),
+          sql: stmt,
+          status: "ok",
+          detail:
+            stmtAffected !== null
+              ? `${stmtAffected} row(s) affected`
+              : `${stmtRows} row(s) returned`,
+          elapsedMs: stmtElapsed,
+        });
+      }
+
+      setScriptMessages(msgs);
+      updateTab(targetTabId, { isRunning: false, activeQueryId: undefined });
     } catch (err) {
+      setScriptMessages((prev) => [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          sql: sqlToRun,
+          status: "error",
+          detail: String(err),
+          elapsedMs: 0,
+        },
+      ]);
       updateTab(targetTabId, { isRunning: false, activeQueryId: undefined, error: String(err) });
     }
   };
@@ -939,6 +1010,14 @@ export default function App() {
               )}
             </div>
             <div className="flex items-center gap-1.5 text-zinc-400">
+              {activeTab.sourceTable && (
+                <button
+                  onClick={() => setShowImportCsv(true)}
+                  className="px-2 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 flex items-center gap-1 cursor-pointer"
+                >
+                  <Upload className="w-3 h-3" /> Import CSV
+                </button>
+              )}
               {activeTab.columns.length > 0 && (
                 <>
                   <button
@@ -1048,6 +1127,16 @@ export default function App() {
                   Results
                 </button>
                 <button
+                  onClick={() => setResultViewTab("messages")}
+                  className={`px-2.5 py-0.5 rounded cursor-pointer ${
+                    resultViewTab === "messages"
+                      ? "bg-zinc-800 text-emerald-400 font-medium"
+                      : "text-zinc-500 hover:text-zinc-300"
+                  }`}
+                >
+                  Messages {scriptMessages.length > 0 ? `(${scriptMessages.length})` : ""}
+                </button>
+                <button
                   onClick={() => setResultViewTab("explain")}
                   className={`px-2.5 py-0.5 rounded flex items-center gap-1 cursor-pointer ${
                     resultViewTab === "explain"
@@ -1101,12 +1190,40 @@ export default function App() {
                   selectedRowIdx={selectedRowIdx}
                   onSelectRow={setSelectedRowIdx}
                   editable={Boolean(activeTab.sourceTable)}
+                  sourceTable={activeTab.sourceTable}
                   pendingEdits={pendingEdits}
                   onStageEdit={handleStageEdit}
                   sortCol={sortCol}
                   sortDir={sortDir}
                   onSortColumn={activeTab.sourceTable ? handleSortColumn : undefined}
                 />
+              ) : resultViewTab === "messages" ? (
+                <div className="h-full overflow-y-auto p-3 space-y-1.5 text-xs font-mono-code">
+                  {scriptMessages.length === 0 ? (
+                    <div className="text-zinc-500 text-center py-8 font-sans">
+                      Execute a query or multi-statement script to see per-statement messages.
+                    </div>
+                  ) : (
+                    scriptMessages.map((m, idx) => (
+                      <div
+                        key={m.id}
+                        className={`p-2 rounded border ${
+                          m.status === "ok"
+                            ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                            : "bg-red-500/10 border-red-500/30 text-red-400"
+                        }`}
+                      >
+                        <div className="flex justify-between">
+                          <span>
+                            #{idx + 1} • {m.detail}
+                          </span>
+                          <span>{m.elapsedMs} ms</span>
+                        </div>
+                        <div className="text-[11px] text-zinc-400 truncate mt-0.5">{m.sql}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
               ) : resultViewTab === "explain" ? (
                 <ExplainView report={explainReport} loading={explaining} />
               ) : (
@@ -1266,8 +1383,26 @@ export default function App() {
             {serverVersion}
           </span>
         </div>
-        <div className="font-mono-code">LDBM v0.1.0 • Tauri v2 + Rust</div>
+        <div className="font-mono-code flex items-center gap-2">
+          {isPortable && (
+            <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-400 text-[10px]">
+              PORTABLE
+            </span>
+          )}
+          <span>LDBM v0.1.0 • QubaLabs</span>
+        </div>
       </footer>
+
+      {showImportCsv && activeConnId && activeConn && activeTab.sourceTable && (
+        <ImportCsvModal
+          connectionId={activeConnId}
+          kind={activeConn.kind}
+          schema={activeSchema}
+          tableName={activeTab.sourceTable}
+          onClose={() => setShowImportCsv(false)}
+          onImported={() => handleApplyTableFilter()}
+        />
+      )}
 
       {showConnModal && (
         <ConnectionModal
