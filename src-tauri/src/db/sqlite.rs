@@ -1,4 +1,8 @@
 use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -115,6 +119,7 @@ impl DatabaseEngine for SqliteEngine {
         &self,
         sql: &str,
         limit: usize,
+        cancel_flag: Arc<AtomicBool>,
         channel: Channel<QueryChunk>,
     ) -> Result<(), DbError> {
         let conn = self.open()?;
@@ -153,6 +158,9 @@ impl DatabaseEngine for SqliteEngine {
             let mut total_rows = 0usize;
 
             while let Some(row) = rows_iter.next().map_err(|e| DbError::Query(e.to_string()))? {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err(DbError::Cancelled);
+                }
                 if total_rows >= limit {
                     break;
                 }

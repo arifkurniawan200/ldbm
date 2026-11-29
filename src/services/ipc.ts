@@ -1,8 +1,10 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 import type {
   CellValue,
   ColumnMeta,
   ConnectionConfig,
+  HistoryEntry,
   QueryChunk,
   ServerInfo,
   TableMeta,
@@ -64,6 +66,7 @@ export async function getTableColumns(
 
 export async function executeQueryStream(
   connectionId: string,
+  queryId: string,
   sql: string,
   limit: number,
   onChunk: (chunk: QueryChunk) => void
@@ -92,8 +95,49 @@ export async function executeQueryStream(
   channel.onmessage = onChunk;
   return invoke("execute_query", {
     connectionId,
+    queryId,
     sql,
     limit,
     onChunk: channel,
   });
+}
+
+export async function cancelQuery(queryId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("cancel_query", { queryId });
+}
+
+export async function listQueryHistory(limit = 100): Promise<HistoryEntry[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<HistoryEntry[]>("list_query_history", { limit });
+}
+
+export async function clearQueryHistory(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("clear_query_history");
+}
+
+export async function exportResultToFile(
+  defaultFilename: string,
+  extension: "csv" | "json",
+  content: string
+): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = defaultFilename;
+    a.click();
+    URL.revokeObjectURL(url);
+    return true;
+  }
+
+  const path = await save({
+    defaultPath: defaultFilename,
+    filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
+  });
+  if (!path) return false;
+  await invoke("write_export_file", { path, content });
+  return true;
 }

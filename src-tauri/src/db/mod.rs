@@ -1,6 +1,8 @@
 pub mod postgres;
 pub mod sqlite;
 
+use std::sync::{atomic::AtomicBool, Arc};
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -12,6 +14,8 @@ pub enum DbError {
     Connection(String),
     #[error("Query execution failed: {0}")]
     Query(String),
+    #[error("Query cancelled by user")]
+    Cancelled,
     #[error("Unsupported operation: {0}")]
     Unsupported(String),
 }
@@ -111,6 +115,7 @@ pub trait DatabaseEngine: Send + Sync {
         &self,
         sql: &str,
         limit: usize,
+        cancel_flag: Arc<AtomicBool>,
         channel: Channel<QueryChunk>,
     ) -> Result<(), DbError>;
 }

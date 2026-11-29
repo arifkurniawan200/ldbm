@@ -51,7 +51,17 @@ export interface QueryTab {
   columns: ColumnMeta[];
   rows: CellValue[][];
   isRunning: boolean;
+  activeQueryId?: string;
   error: string | null;
   elapsedMs: number | null;
   affectedRows: number | null;
+}
+
+export interface HistoryEntry {
+  id: number;
+  connection_name: string;
+  sql: string;
+  elapsed_ms: number | null;
+  row_count: number | null;
+  executed_at: string;
 }

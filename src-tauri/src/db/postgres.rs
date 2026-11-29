@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -143,6 +146,7 @@ impl DatabaseEngine for PostgresEngine {
         &self,
         sql: &str,
         limit: usize,
+        cancel_flag: Arc<AtomicBool>,
         channel: Channel<QueryChunk>,
     ) -> Result<(), DbError> {
         let start = Instant::now();
@@ -189,6 +193,9 @@ impl DatabaseEngine for PostgresEngine {
         let mut total_rows = 0usize;
 
         for row in rows.into_iter().take(limit) {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return Err(DbError::Cancelled);
+            }
             let mut cells = Vec::with_capacity(columns.len());
             for (i, col) in stmt.columns().iter().enumerate() {
                 let val = match *col.type_() {

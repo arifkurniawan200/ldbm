@@ -1,14 +1,22 @@
 pub mod commands;
 pub mod db;
+pub mod history;
 pub mod state;
 
+use history::HistoryStore;
 use state::AppState;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState::new())
+        .setup(|app| {
+            let app_data = app.path().app_data_dir().ok();
+            let history = app_data.and_then(|dir| HistoryStore::open(dir).ok());
+            app.manage(AppState::new(history));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::test_connection,
             commands::connect_db,
@@ -17,6 +25,10 @@ pub fn run() {
             commands::list_tables,
             commands::get_table_columns,
             commands::execute_query,
+            commands::cancel_query,
+            commands::list_query_history,
+            commands::clear_query_history,
+            commands::write_export_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LDBM application");

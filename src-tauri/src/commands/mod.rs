@@ -1,6 +1,13 @@
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Instant;
+
 use tauri::{ipc::Channel, State};
 
 use crate::db::{ColumnMeta, ConnectionConfig, DbError, QueryChunk, ServerInfo, TableMeta};
+use crate::history::HistoryEntry;
 use crate::state::AppState;
 
 #[tauri::command]
@@ -16,13 +23,26 @@ pub async fn connect_db(
 ) -> Result<ServerInfo, DbError> {
     let engine = AppState::build_engine(&config);
     let info = engine.test_connection().await?;
-    state.connections.write().await.insert(config.id, engine);
+    state
+        .connections
+        .write()
+        .await
+        .insert(config.id.clone(), engine);
+    state
+        .connection_names
+        .write()
+        .await
+        .insert(config.id, config.name);
     Ok(info)
 }
 
 #[tauri::command]
-pub async fn disconnect_db(state: State<'_, AppState>, connection_id: String) -> Result<(), DbError> {
+pub async fn disconnect_db(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<(), DbError> {
     state.connections.write().await.remove(&connection_id);
+    state.connection_names.write().await.remove(&connection_id);
     Ok(())
 }
 
@@ -78,6 +98,7 @@ pub async fn get_table_columns(
 pub async fn execute_query(
     state: State<'_, AppState>,
     connection_id: String,
+    query_id: String,
     sql: String,
     limit: Option<usize>,
     on_chunk: Channel<QueryChunk>,
@@ -89,7 +110,76 @@ pub async fn execute_query(
             .cloned()
             .ok_or_else(|| DbError::Connection("Connection not active".into()))?
     };
-    engine
-        .execute_query_stream(&sql, limit.unwrap_or(1000), on_chunk)
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    state
+        .active_queries
+        .write()
         .await
+        .insert(query_id.clone(), Arc::clone(&cancel_flag));
+
+    let started = Instant::now();
+    let result = engine
+        .execute_query_stream(&sql, limit.unwrap_or(1000), cancel_flag, on_chunk)
+        .await;
+
+    state.active_queries.write().await.remove(&query_id);
+
+    if result.is_ok() {
+        if let Some(history) = &state.history {
+            let conn_name = state
+                .connection_names
+                .read()
+                .await
+                .get(&connection_id)
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string());
+            let _ = history.record(
+                &conn_name,
+                &sql,
+                Some(started.elapsed().as_millis() as u64),
+                None,
+            );
+        }
+    }
+
+    result
+}
+
+#[tauri::command]
+pub async fn cancel_query(state: State<'_, AppState>, query_id: String) -> Result<bool, DbError> {
+    let guard = state.active_queries.read().await;
+    if let Some(flag) = guard.get(&query_id) {
+        flag.store(true, Ordering::Relaxed);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn list_query_history(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<HistoryEntry>, DbError> {
+    let Some(history) = &state.history else {
+        return Ok(vec![]);
+    };
+    history
+        .list(limit.unwrap_or(100))
+        .map_err(DbError::Query)
+}
+
+#[tauri::command]
+pub async fn clear_query_history(state: State<'_, AppState>) -> Result<(), DbError> {
+    if let Some(history) = &state.history {
+        history.clear().map_err(DbError::Query)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn write_export_file(path: String, content: String) -> Result<(), DbError> {
+    tokio::fs::write(path, content)
+        .await
+        .map_err(|e| DbError::Query(format!("Export failed: {}", e)))
 }

@@ -1,23 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { format as formatSql } from "sql-formatter";
 import {
   ChevronRight,
+  Clock,
   Command,
   Database,
+  Download,
   PanelLeft,
   PanelRight,
   Play,
   Plus,
   RefreshCw,
   Search,
+  Square,
   Table2,
+  Wand2,
   X,
 } from "lucide-react";
 import { ConnectionModal } from "./components/ConnectionModal";
+import { HistoryModal } from "./components/HistoryModal";
 import { formatCellText, ResultGrid } from "./components/ResultGrid";
 import { SqlEditor } from "./components/SqlEditor";
 import {
+  cancelQuery,
   connectDb,
   executeQueryStream,
+  exportResultToFile,
   getTableColumns,
   listSchemas,
   listTables,
@@ -65,6 +73,7 @@ export default function App() {
   const [showSidebar, setShowSidebar] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
   const [showConnModal, setShowConnModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
   const [cmdSearch, setCmdSearch] = useState("");
   const filterInputRef = useRef<HTMLInputElement>(null);
@@ -100,6 +109,7 @@ export default function App() {
         setTimeout(() => filterInputRef.current?.focus(), 20);
       } else if (e.key === "Escape") {
         setShowCmdPalette(false);
+        setShowHistoryModal(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -174,9 +184,11 @@ export default function App() {
     }
 
     const targetTabId = activeTab.id;
+    const queryId = crypto.randomUUID();
     setSelectedRowIdx(null);
     updateTab(targetTabId, {
       isRunning: true,
+      activeQueryId: queryId,
       error: null,
       columns: [],
       rows: [],
@@ -185,7 +197,7 @@ export default function App() {
     });
 
     try {
-      await executeQueryStream(activeConnId, sqlToRun, limit, (chunk) => {
+      await executeQueryStream(activeConnId, queryId, sqlToRun, limit, (chunk) => {
         if (chunk.event === "Columns") {
           updateTab(targetTabId, { columns: chunk.data.columns });
         } else if (chunk.event === "Rows") {
@@ -197,13 +209,66 @@ export default function App() {
         } else if (chunk.event === "Done") {
           updateTab(targetTabId, {
             isRunning: false,
+            activeQueryId: undefined,
             elapsedMs: chunk.data.elapsed_ms,
             affectedRows: chunk.data.affected_rows,
           });
         }
       });
     } catch (err) {
-      updateTab(targetTabId, { isRunning: false, error: String(err) });
+      updateTab(targetTabId, { isRunning: false, activeQueryId: undefined, error: String(err) });
+    }
+  };
+
+  const handleCancelQuery = async () => {
+    if (activeTab.activeQueryId) {
+      await cancelQuery(activeTab.activeQueryId);
+    }
+  };
+
+  const handleFormatSql = () => {
+    try {
+      const formatted = formatSql(activeTab.sql, {
+        language: activeConn?.kind === "postgres" ? "postgresql" : "sqlite",
+        keywordCase: "upper",
+      });
+      updateTab(activeTab.id, { sql: formatted });
+    } catch {
+      // Keep original SQL if syntax is incomplete
+    }
+  };
+
+  const handleExport = async (formatType: "csv" | "json") => {
+    if (activeTab.columns.length === 0) return;
+    if (formatType === "csv") {
+      const escapeCsv = (val: string) =>
+        /[",\n]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val;
+      const header = activeTab.columns.map((c) => escapeCsv(c.name)).join(",");
+      const body = activeTab.rows
+        .map((row) =>
+          row
+            .map((cell) => (cell.type === "Null" ? "" : escapeCsv(formatCellText(cell))))
+            .join(",")
+        )
+        .join("\n");
+      await exportResultToFile(`${activeTab.title.replace(/\.sql$/, "")}.csv`, "csv", `${header}\n${body}`);
+    } else {
+      const data = activeTab.rows.map((row) => {
+        const obj: Record<string, string | number | boolean | null> = {};
+        activeTab.columns.forEach((col, i) => {
+          const cell = row[i];
+          if (!cell || cell.type === "Null") obj[col.name] = null;
+          else if (cell.type === "Bool" || cell.type === "Int" || cell.type === "Float")
+            obj[col.name] = cell.value;
+          else obj[col.name] = formatCellText(cell);
+        });
+        return obj;
+      });
+      await exportResultToFile(
+        `${activeTab.title.replace(/\.sql$/, "")}.json`,
+        "json",
+        JSON.stringify(data, null, 2)
+      );
     }
   };
 
@@ -441,23 +506,62 @@ export default function App() {
           </div>
 
           {/* SQL Toolbar */}
-          <div className="px-3 py-1.5 border-b border-zinc-800 bg-zinc-900/40 flex items-center justify-between text-xs shrink-0">
-            <div className="flex items-center gap-2">
+          <div className="px-3 py-1.5 border-b border-zinc-800 bg-zinc-900/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex items-center gap-1.5">
+              {activeTab.isRunning ? (
+                <button
+                  onClick={handleCancelQuery}
+                  className="px-2.5 py-1 rounded bg-red-500 text-zinc-950 font-semibold hover:bg-red-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  Cancel
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleRunSql(activeTab.sql)}
+                  className="px-2.5 py-1 rounded bg-sky-500 text-zinc-950 font-semibold hover:bg-sky-400 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  Run (Ctrl+↵)
+                </button>
+              )}
               <button
-                onClick={() => handleRunSql(activeTab.sql)}
-                disabled={activeTab.isRunning}
-                className="px-2.5 py-1 rounded bg-sky-500 text-zinc-950 font-semibold hover:bg-sky-400 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                onClick={handleFormatSql}
+                className="px-2 py-1 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
+                title="Format SQL (Shift+Alt+F)"
               >
-                <Play className="w-3 h-3 fill-current" />
-                {activeTab.isRunning ? "Running..." : "Run (Ctrl+↵)"}
+                <Wand2 className="w-3 h-3" /> Format
+              </button>
+              <button
+                onClick={() => setShowHistoryModal(true)}
+                className="px-2 py-1 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
+                title="Query History"
+              >
+                <Clock className="w-3 h-3" /> History
               </button>
               {activeTab.elapsedMs !== null && (
-                <span className="font-mono-code text-zinc-400">
+                <span className="font-mono-code text-zinc-400 ml-1">
                   {activeTab.rows.length} rows • {activeTab.elapsedMs} ms
                 </span>
               )}
             </div>
             <div className="flex items-center gap-2 text-zinc-400">
+              {activeTab.columns.length > 0 && (
+                <>
+                  <button
+                    onClick={() => handleExport("csv")}
+                    className="px-2 py-0.5 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" /> CSV
+                  </button>
+                  <button
+                    onClick={() => handleExport("json")}
+                    className="px-2 py-0.5 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" /> JSON
+                  </button>
+                </>
+              )}
               <span>Limit:</span>
               <select
                 value={limit}
@@ -479,6 +583,7 @@ export default function App() {
                 value={activeTab.sql}
                 onChange={(sql) => updateTab(activeTab.id, { sql })}
                 onExecute={handleRunSql}
+                onFormat={handleFormatSql}
                 dialect={activeConn?.kind ?? "sqlite"}
                 schemaTables={schemaAutocomplete}
               />
@@ -540,6 +645,13 @@ export default function App() {
         <ConnectionModal
           onClose={() => setShowConnModal(false)}
           onSave={handleSaveConnection}
+        />
+      )}
+
+      {showHistoryModal && (
+        <HistoryModal
+          onClose={() => setShowHistoryModal(false)}
+          onSelectSql={(sql) => updateTab(activeTab.id, { sql })}
         />
       )}
 

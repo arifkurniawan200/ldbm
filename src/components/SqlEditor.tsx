@@ -11,6 +11,7 @@ interface SqlEditorProps {
   value: string;
   onChange: (value: string) => void;
   onExecute: (selectedOrFullSql: string) => void;
+  onFormat?: () => void;
   dialect: DbKind;
   schemaTables?: Record<string, string[]>;
   isDark?: boolean;
@@ -20,6 +21,7 @@ export function SqlEditor({
   value,
   onChange,
   onExecute,
+  onFormat,
   dialect,
   schemaTables = {},
   isDark = true,
@@ -28,9 +30,11 @@ export function SqlEditor({
   const viewRef = useRef<EditorView | null>(null);
   const onExecuteRef = useRef(onExecute);
   const onChangeRef = useRef(onChange);
+  const onFormatRef = useRef(onFormat);
 
   onExecuteRef.current = onExecute;
   onChangeRef.current = onChange;
+  onFormatRef.current = onFormat;
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -44,6 +48,13 @@ export function SqlEditor({
             ? view.state.doc.toString()
             : view.state.sliceDoc(sel.from, sel.to);
           onExecuteRef.current(text);
+          return true;
+        },
+      },
+      {
+        key: "Shift-Alt-f",
+        run: () => {
+          onFormatRef.current?.();
           return true;
         },
       },
