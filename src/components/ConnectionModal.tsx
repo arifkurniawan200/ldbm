@@ -26,12 +26,23 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
     name: name.trim() || "Unnamed Connection",
     kind,
     env,
-    host: kind === "postgres" ? host : undefined,
-    port: kind === "postgres" ? port : undefined,
+    host: kind !== "sqlite" ? host : undefined,
+    port: kind !== "sqlite" ? port : undefined,
     database: database.trim(),
-    username: kind === "postgres" ? username : undefined,
-    password: kind === "postgres" ? password : undefined,
+    username: kind !== "sqlite" ? username : undefined,
+    password: kind !== "sqlite" ? password : undefined,
   });
+
+  const handleKindChange = (nextKind: DbKind) => {
+    setKind(nextKind);
+    if (nextKind === "mysql") {
+      setPort(3306);
+      setUsername("root");
+    } else if (nextKind === "postgres") {
+      setPort(5432);
+      setUsername("postgres");
+    }
+  };
 
   const handleBrowseSqlite = async () => {
     if (!isTauriRuntime()) {
@@ -85,11 +96,12 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
               <label className="block text-zinc-400 mb-1">Engine</label>
               <select
                 value={kind}
-                onChange={(e) => setKind(e.target.value as DbKind)}
+                onChange={(e) => handleKindChange(e.target.value as DbKind)}
                 className="w-full px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 focus:outline-none focus:border-sky-500"
               >
                 <option value="sqlite">SQLite</option>
                 <option value="postgres">PostgreSQL</option>
+                <option value="mysql">MySQL / MariaDB</option>
               </select>
             </div>
             <div>
@@ -116,7 +128,7 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
             />
           </div>
 
-          {kind === "postgres" && (
+          {kind !== "sqlite" && (
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2">
                 <label className="block text-zinc-400 mb-1">Host</label>
@@ -148,7 +160,7 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
                 onChange={(e) => setDatabase(e.target.value)}
                 required
                 className="flex-1 px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 focus:outline-none focus:border-sky-500"
-                placeholder={kind === "sqlite" ? "C:\\data\\app.db" : "postgres"}
+                placeholder={kind === "sqlite" ? "C:\\data\\app.db" : "app_db"}
               />
               {kind === "sqlite" && (
                 <button
@@ -163,7 +175,7 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
             </div>
           </div>
 
-          {kind === "postgres" && (
+          {kind !== "sqlite" && (
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-zinc-400 mb-1">Username</label>

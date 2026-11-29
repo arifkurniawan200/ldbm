@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { PostgreSQL, SQLite, sql } from "@codemirror/lang-sql";
+import { MySQL, PostgreSQL, SQLite, sql } from "@codemirror/lang-sql";
 import { autocompletion } from "@codemirror/autocomplete";
 import { oneDark } from "@codemirror/theme-one-dark";
 import type { DbKind } from "../types/db";
@@ -68,7 +68,7 @@ export function SqlEditor({
       runShortcut,
       keymap.of([...defaultKeymap, ...historyKeymap]),
       sql({
-        dialect: dialect === "postgres" ? PostgreSQL : SQLite,
+        dialect: dialect === "postgres" ? PostgreSQL : dialect === "mysql" ? MySQL : SQLite,
         schema: schemaTables,
         upperCaseKeywords: true,
       }),

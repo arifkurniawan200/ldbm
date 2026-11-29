@@ -30,7 +30,7 @@ import {
   listSchemas,
   listTables,
 } from "./services/ipc";
-import type { ConnectionConfig, QueryTab, TableMeta } from "./types/db";
+import type { ConnectionConfig, PendingCellEdit, QueryTab, TableMeta } from "./types/db";
 
 const STORAGE_KEY = "ldbm_connections_v1";
 
@@ -72,9 +72,12 @@ export default function App() {
 
   const [showSidebar, setShowSidebar] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<"json" | "structure">("json");
   const [showConnModal, setShowConnModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
+  const [showSqlPreview, setShowSqlPreview] = useState(false);
+  const [pendingEdits, setPendingEdits] = useState<PendingCellEdit[]>([]);
   const [cmdSearch, setCmdSearch] = useState("");
   const filterInputRef = useRef<HTMLInputElement>(null);
 
@@ -229,7 +232,12 @@ export default function App() {
   const handleFormatSql = () => {
     try {
       const formatted = formatSql(activeTab.sql, {
-        language: activeConn?.kind === "postgres" ? "postgresql" : "sqlite",
+        language:
+          activeConn?.kind === "postgres"
+            ? "postgresql"
+            : activeConn?.kind === "mysql"
+            ? "mysql"
+            : "sqlite",
         keywordCase: "upper",
       });
       updateTab(activeTab.id, { sql: formatted });
@@ -274,6 +282,7 @@ export default function App() {
 
   const handleOpenTable = async (tableName: string) => {
     if (!activeConnId) return;
+    setPendingEdits([]);
     const cols = await getTableColumns(activeConnId, activeSchema, tableName);
     setSchemaAutocomplete((prev) => ({
       ...prev,
@@ -282,9 +291,72 @@ export default function App() {
     const sql =
       activeConn?.kind === "postgres"
         ? `SELECT * FROM "${activeSchema}"."${tableName}" LIMIT ${limit};`
+        : activeConn?.kind === "mysql"
+        ? `SELECT * FROM \`${activeSchema}\`.\`${tableName}\` LIMIT ${limit};`
         : `SELECT * FROM "${tableName}" LIMIT ${limit};`;
-    updateTab(activeTab.id, { sql, title: tableName });
+    updateTab(activeTab.id, {
+      sql,
+      title: tableName,
+      sourceTable: tableName,
+      tableColumns: cols,
+    });
     await handleRunSql(sql);
+  };
+
+  const handleStageEdit = (edit: PendingCellEdit) => {
+    setPendingEdits((prev) => {
+      const filtered = prev.filter(
+        (e) => !(e.rowIdx === edit.rowIdx && e.colIdx === edit.colIdx)
+      );
+      return [...filtered, edit];
+    });
+  };
+
+  const buildUpdateStatements = (): string[] => {
+    if (!activeTab.sourceTable || pendingEdits.length === 0) return [];
+    const q = activeConn?.kind === "mysql" ? "`" : '"';
+    const tableRef =
+      activeConn?.kind === "sqlite"
+        ? `${q}${activeTab.sourceTable}${q}`
+        : `${q}${activeSchema}${q}.${q}${activeTab.sourceTable}${q}`;
+    const pkCol =
+      activeTab.tableColumns?.find((c) => c.is_primary_key)?.name ??
+      activeTab.columns[0]?.name;
+    const pkIdx = activeTab.columns.findIndex((c) => c.name === pkCol);
+
+    const escapeSqlVal = (val: string) =>
+      val.toUpperCase() === "NULL" ? "NULL" : `'${val.replace(/'/g, "''")}'`;
+
+    return pendingEdits.map((edit) => {
+      const row = activeTab.rows[edit.rowIdx];
+      const pkCell = pkIdx >= 0 ? row?.[pkIdx] : undefined;
+      const whereVal =
+        pkCell && pkCell.type !== "Null"
+          ? pkCell.type === "Int" || pkCell.type === "Float"
+            ? String(pkCell.value)
+            : `'${formatCellText(pkCell).replace(/'/g, "''")}'`
+          : "NULL";
+      return `UPDATE ${tableRef} SET ${q}${edit.columnName}${q} = ${escapeSqlVal(
+        edit.newValue
+      )} WHERE ${q}${pkCol}${q} = ${whereVal};`;
+    });
+  };
+
+  const handleCommitEdits = async () => {
+    const stmts = buildUpdateStatements();
+    if (stmts.length === 0 || !activeConnId) return;
+    if (
+      activeConn?.env === "prod" &&
+      !window.confirm(`PROD Safety Guard: Commit ${stmts.length} UPDATE statement(s) to production?`)
+    ) {
+      return;
+    }
+    for (const stmt of stmts) {
+      await executeQueryStream(activeConnId, crypto.randomUUID(), stmt, 1, () => {});
+    }
+    setPendingEdits([]);
+    setShowSqlPreview(false);
+    await handleRunSql(activeTab.sql);
   };
 
   const filteredTables = useMemo(
@@ -601,27 +673,110 @@ export default function App() {
               </div>
             )}
 
+            {pendingEdits.length > 0 && (
+              <div className="px-3 py-1.5 bg-amber-500/10 border-b border-amber-500/30 flex items-center justify-between text-xs">
+                <span className="text-amber-300 font-medium">
+                  {pendingEdits.length} pending inline edit(s)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setShowSqlPreview(true)}
+                    className="px-2 py-0.5 rounded border border-amber-500/40 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    Preview SQL
+                  </button>
+                  <button
+                    onClick={() => setPendingEdits([])}
+                    className="px-2 py-0.5 rounded border border-zinc-700 text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                  >
+                    Discard
+                  </button>
+                  <button
+                    onClick={handleCommitEdits}
+                    className="px-2.5 py-0.5 rounded bg-amber-500 text-zinc-950 font-semibold hover:bg-amber-400 cursor-pointer"
+                  >
+                    Commit
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex-1 min-h-0">
               <ResultGrid
                 columns={activeTab.columns}
                 rows={activeTab.rows}
                 selectedRowIdx={selectedRowIdx}
                 onSelectRow={setSelectedRowIdx}
+                editable={Boolean(activeTab.sourceTable)}
+                pendingEdits={pendingEdits}
+                onStageEdit={handleStageEdit}
               />
             </div>
           </div>
         </main>
 
-        {/* Right Row Inspector */}
+        {/* Right Inspector (Row JSON / Table Structure) */}
         {showInspector && (
           <aside className="w-64 shrink-0 border-l border-zinc-800 bg-zinc-900/50 flex flex-col min-h-0">
-            <div className="h-8 px-3 border-b border-zinc-800 flex items-center justify-between text-xs font-semibold text-zinc-300">
-              <span>Row Inspector</span>
-              <span className="text-[10px] font-mono-code text-zinc-500">JSON</span>
+            <div className="h-8 px-2 border-b border-zinc-800 flex items-center gap-1 text-xs font-semibold">
+              <button
+                onClick={() => setInspectorTab("json")}
+                className={`px-2 py-1 rounded cursor-pointer ${
+                  inspectorTab === "json"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-500 hover:text-zinc-300"
+                }`}
+              >
+                Row JSON
+              </button>
+              <button
+                onClick={() => setInspectorTab("structure")}
+                className={`px-2 py-1 rounded cursor-pointer ${
+                  inspectorTab === "structure"
+                    ? "bg-zinc-800 text-zinc-100"
+                    : "text-zinc-500 hover:text-zinc-300"
+                }`}
+              >
+                Structure
+              </button>
             </div>
-            <pre className="flex-1 p-3 text-xs font-mono-code overflow-auto text-zinc-300 whitespace-pre-wrap select-text">
-              {selectedRowJson ?? "Select a row in the grid to inspect its values."}
-            </pre>
+            {inspectorTab === "json" ? (
+              <pre className="flex-1 p-3 text-xs font-mono-code overflow-auto text-zinc-300 whitespace-pre-wrap select-text">
+                {selectedRowJson ?? "Select a row in the grid to inspect its values."}
+              </pre>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-2 text-xs space-y-1">
+                {activeTab.tableColumns && activeTab.tableColumns.length > 0 ? (
+                  activeTab.tableColumns.map((col) => (
+                    <div
+                      key={col.name}
+                      className="px-2 py-1.5 rounded bg-zinc-950/60 border border-zinc-800/80 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono-code text-zinc-200 truncate flex items-center gap-1.5">
+                          {col.name}
+                          {col.is_primary_key && (
+                            <span className="px-1 rounded text-[10px] bg-amber-500/20 text-amber-400 font-semibold">
+                              PK
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-zinc-500">
+                          {col.nullable ? "NULL" : "NOT NULL"}
+                        </div>
+                      </div>
+                      <span className="font-mono-code text-[11px] text-sky-400 shrink-0">
+                        {col.data_type}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="p-3 text-zinc-500 text-center">
+                    Open a table from the sidebar to inspect its column structure.
+                  </div>
+                )}
+              </div>
+            )}
           </aside>
         )}
       </div>
@@ -653,6 +808,45 @@ export default function App() {
           onClose={() => setShowHistoryModal(false)}
           onSelectSql={(sql) => updateTab(activeTab.id, { sql })}
         />
+      )}
+
+      {showSqlPreview && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+          onClick={() => setShowSqlPreview(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-lg border border-zinc-800 bg-zinc-900 shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 border-b border-zinc-800 font-semibold flex items-center justify-between">
+              <span>Preview Pending SQL Changes</span>
+              <button
+                onClick={() => setShowSqlPreview(false)}
+                className="text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre className="p-4 max-h-72 overflow-auto font-mono-code text-zinc-200 bg-zinc-950 whitespace-pre-wrap">
+              {buildUpdateStatements().join("\n")}
+            </pre>
+            <div className="px-4 py-2.5 border-t border-zinc-800 flex justify-end gap-2">
+              <button
+                onClick={() => setShowSqlPreview(false)}
+                className="px-3 py-1 rounded border border-zinc-700 hover:bg-zinc-800 cursor-pointer"
+              >
+                Close
+              </button>
+              <button
+                onClick={handleCommitEdits}
+                className="px-3 py-1 rounded bg-amber-500 text-zinc-950 font-semibold hover:bg-amber-400 cursor-pointer"
+              >
+                Commit Changes
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Command Palette */}

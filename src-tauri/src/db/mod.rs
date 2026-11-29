@@ -1,3 +1,4 @@
+pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
 
@@ -34,6 +35,7 @@ impl Serialize for DbError {
 pub enum DbKind {
     Sqlite,
     Postgres,
+    Mysql,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

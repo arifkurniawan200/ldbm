@@ -1,4 +1,4 @@
-export type DbKind = "sqlite" | "postgres";
+export type DbKind = "sqlite" | "postgres" | "mysql";
 export type EnvTag = "dev" | "staging" | "prod";
 
 export interface ConnectionConfig {
@@ -44,10 +44,19 @@ export type QueryChunk =
   | { event: "Rows"; data: { rows: CellValue[][] } }
   | { event: "Done"; data: { row_count: number; affected_rows: number | null; elapsed_ms: number } };
 
+export interface PendingCellEdit {
+  rowIdx: number;
+  colIdx: number;
+  columnName: string;
+  newValue: string;
+}
+
 export interface QueryTab {
   id: string;
   title: string;
   sql: string;
+  sourceTable?: string;
+  tableColumns?: ColumnMeta[];
   columns: ColumnMeta[];
   rows: CellValue[][];
   isRunning: boolean;

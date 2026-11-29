@@ -1,12 +1,15 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import type { CellValue, ColumnMeta } from "../types/db";
+import type { CellValue, ColumnMeta, PendingCellEdit } from "../types/db";
 
 interface ResultGridProps {
   columns: ColumnMeta[];
   rows: CellValue[][];
   selectedRowIdx: number | null;
   onSelectRow: (idx: number) => void;
+  editable?: boolean;
+  pendingEdits?: PendingCellEdit[];
+  onStageEdit?: (edit: PendingCellEdit) => void;
 }
 
 export function formatCellText(cell: CellValue): string {
@@ -29,8 +32,13 @@ export function ResultGrid({
   rows,
   selectedRowIdx,
   onSelectRow,
+  editable = false,
+  pendingEdits = [],
+  onStageEdit,
 }: ResultGridProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const [editingCell, setEditingCell] = useState<{ rowIdx: number; colIdx: number } | null>(null);
+  const [draftValue, setDraftValue] = useState("");
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -46,6 +54,21 @@ export function ResultGrid({
       </div>
     );
   }
+
+  const getPendingEdit = (rowIdx: number, colIdx: number) =>
+    pendingEdits.find((e) => e.rowIdx === rowIdx && e.colIdx === colIdx);
+
+  const commitCellDraft = (rowIdx: number, colIdx: number) => {
+    if (onStageEdit && columns[colIdx]) {
+      onStageEdit({
+        rowIdx,
+        colIdx,
+        columnName: columns[colIdx].name,
+        newValue: draftValue,
+      });
+    }
+    setEditingCell(null);
+  };
 
   return (
     <div ref={parentRef} className="h-full w-full overflow-auto font-mono-code text-xs">
@@ -100,24 +123,62 @@ export function ResultGrid({
                 <div className="w-12 shrink-0 px-2 py-1 border-r border-zinc-800/70 text-zinc-500 text-right tabular-nums">
                   {virtualRow.index + 1}
                 </div>
-                {row.map((cell, colIdx) => (
-                  <div
-                    key={colIdx}
-                    className="w-40 shrink-0 px-2.5 py-1 border-r border-zinc-800/70 truncate"
-                  >
-                    {cell.type === "Null" ? (
-                      <span className="italic text-[11px] px-1 py-0.5 rounded bg-zinc-800 text-zinc-400">
-                        NULL
-                      </span>
-                    ) : cell.type === "Int" || cell.type === "Float" ? (
-                      <span className="tabular-nums text-amber-300">{cell.value}</span>
-                    ) : cell.type === "Bool" ? (
-                      <span className="text-sky-400">{String(cell.value)}</span>
-                    ) : (
-                      <span>{cell.value}</span>
-                    )}
-                  </div>
-                ))}
+                {row.map((cell, colIdx) => {
+                  const isEditing =
+                    editingCell?.rowIdx === virtualRow.index && editingCell?.colIdx === colIdx;
+                  const pending = getPendingEdit(virtualRow.index, colIdx);
+
+                  return (
+                    <div
+                      key={colIdx}
+                      onDoubleClick={(e) => {
+                        if (!editable) return;
+                        e.stopPropagation();
+                        setEditingCell({ rowIdx: virtualRow.index, colIdx });
+                        setDraftValue(
+                          pending
+                            ? pending.newValue
+                            : cell.type === "Null"
+                            ? ""
+                            : formatCellText(cell)
+                        );
+                      }}
+                      title={editable ? "Double-click to edit inline" : undefined}
+                      className={`w-40 shrink-0 px-2.5 py-1 border-r border-zinc-800/70 truncate ${
+                        pending ? "bg-amber-500/15 text-amber-300" : ""
+                      }`}
+                    >
+                      {isEditing ? (
+                        <input
+                          autoFocus
+                          value={draftValue}
+                          onChange={(e) => setDraftValue(e.target.value)}
+                          onBlur={() => commitCellDraft(virtualRow.index, colIdx)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              commitCellDraft(virtualRow.index, colIdx);
+                            } else if (e.key === "Escape") {
+                              setEditingCell(null);
+                            }
+                          }}
+                          className="w-full px-1 py-0 bg-zinc-950 border border-sky-500 rounded text-zinc-100 focus:outline-none"
+                        />
+                      ) : pending ? (
+                        <span>{pending.newValue}</span>
+                      ) : cell.type === "Null" ? (
+                        <span className="italic text-[11px] px-1 py-0.5 rounded bg-zinc-800 text-zinc-400">
+                          NULL
+                        </span>
+                      ) : cell.type === "Int" || cell.type === "Float" ? (
+                        <span className="tabular-nums text-amber-300">{cell.value}</span>
+                      ) : cell.type === "Bool" ? (
+                        <span className="text-sky-400">{String(cell.value)}</span>
+                      ) : (
+                        <span>{cell.value}</span>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             );
           })}
