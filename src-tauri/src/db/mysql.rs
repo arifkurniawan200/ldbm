@@ -53,12 +53,29 @@ impl MysqlEngine {
                 Ok(s) => CellValue::Text(s),
                 Err(e) => CellValue::Bytes(format!("<{} bytes>", e.into_bytes().len())),
             },
-            Value::Date(y, m, d, h, min, s, _) => {
-                CellValue::Text(format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, h, min, s))
+            Value::Date(y, m, d, h, min, s, micro) => {
+                if h == 0 && min == 0 && s == 0 && micro == 0 {
+                    CellValue::Text(format!("{:04}-{:02}-{:02}", y, m, d))
+                } else if micro > 0 {
+                    CellValue::Text(format!(
+                        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:06}",
+                        y, m, d, h, min, s, micro
+                    ))
+                } else {
+                    CellValue::Text(format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, h, min, s))
+                }
             }
-            Value::Time(neg, d, h, m, s, _) => {
+            Value::Time(neg, d, h, m, s, micro) => {
                 let sign = if neg { "-" } else { "" };
-                CellValue::Text(format!("{}{}d {:02}:{:02}:{:02}", sign, d, h, m, s))
+                let day_prefix = if d > 0 { format!("{}d ", d) } else { String::new() };
+                if micro > 0 {
+                    CellValue::Text(format!(
+                        "{}{}{:02}:{:02}:{:02}.{:06}",
+                        sign, day_prefix, h, m, s, micro
+                    ))
+                } else {
+                    CellValue::Text(format!("{}{}{:02}:{:02}:{:02}", sign, day_prefix, h, m, s))
+                }
             }
         }
     }

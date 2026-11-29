@@ -460,6 +460,12 @@ impl DatabaseEngine for PostgresEngine {
                         .flatten()
                         .map(CellValue::Int)
                         .unwrap_or(CellValue::Null),
+                    Type::OID => row
+                        .try_get::<_, Option<u32>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|v| CellValue::Int(v as i64))
+                        .unwrap_or(CellValue::Null),
                     Type::FLOAT4 => row
                         .try_get::<_, Option<f32>>(i)
                         .ok()
@@ -471,6 +477,78 @@ impl DatabaseEngine for PostgresEngine {
                         .ok()
                         .flatten()
                         .map(CellValue::Float)
+                        .unwrap_or(CellValue::Null),
+                    Type::NUMERIC => row
+                        .try_get::<_, Option<rust_decimal::Decimal>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|d| CellValue::Text(d.to_string()))
+                        .unwrap_or(CellValue::Null),
+                    Type::UUID => row
+                        .try_get::<_, Option<uuid::Uuid>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|u| CellValue::Text(u.to_string()))
+                        .unwrap_or(CellValue::Null),
+                    Type::DATE => row
+                        .try_get::<_, Option<chrono::NaiveDate>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|d| CellValue::Text(d.to_string()))
+                        .unwrap_or(CellValue::Null),
+                    Type::TIME => row
+                        .try_get::<_, Option<chrono::NaiveTime>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|t| CellValue::Text(t.format("%H:%M:%S%.f").to_string()))
+                        .unwrap_or(CellValue::Null),
+                    Type::TIMESTAMP => row
+                        .try_get::<_, Option<chrono::NaiveDateTime>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|dt| CellValue::Text(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string()))
+                        .unwrap_or(CellValue::Null),
+                    Type::TIMESTAMPTZ => row
+                        .try_get::<_, Option<chrono::DateTime<chrono::Utc>>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|dt| CellValue::Text(dt.to_rfc3339()))
+                        .unwrap_or(CellValue::Null),
+                    Type::JSON | Type::JSONB => row
+                        .try_get::<_, Option<serde_json::Value>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|j| CellValue::Text(j.to_string()))
+                        .unwrap_or(CellValue::Null),
+                    Type::INET => row
+                        .try_get::<_, Option<std::net::IpAddr>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|ip| CellValue::Text(ip.to_string()))
+                        .unwrap_or(CellValue::Null),
+                    Type::BYTEA => row
+                        .try_get::<_, Option<Vec<u8>>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|b| CellValue::Bytes(format!("<{} bytes>", b.len())))
+                        .unwrap_or(CellValue::Null),
+                    Type::TEXT_ARRAY | Type::VARCHAR_ARRAY => row
+                        .try_get::<_, Option<Vec<Option<String>>>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|arr| CellValue::Text(serde_json::to_string(&arr).unwrap_or_default()))
+                        .unwrap_or(CellValue::Null),
+                    Type::INT4_ARRAY => row
+                        .try_get::<_, Option<Vec<Option<i32>>>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|arr| CellValue::Text(serde_json::to_string(&arr).unwrap_or_default()))
+                        .unwrap_or(CellValue::Null),
+                    Type::INT8_ARRAY => row
+                        .try_get::<_, Option<Vec<Option<i64>>>>(i)
+                        .ok()
+                        .flatten()
+                        .map(|arr| CellValue::Text(serde_json::to_string(&arr).unwrap_or_default()))
                         .unwrap_or(CellValue::Null),
                     _ => row
                         .try_get::<_, Option<String>>(i)
