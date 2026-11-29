@@ -188,7 +188,7 @@ export async function clearQueryHistory(): Promise<void> {
 
 export async function exportResultToFile(
   defaultFilename: string,
-  extension: "csv" | "json" | "sql" | "md",
+  extension: "csv" | "json" | "sql" | "md" | "svg",
   content: string
 ): Promise<boolean> {
   if (!isTauriRuntime()) {

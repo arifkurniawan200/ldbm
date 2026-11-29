@@ -5,6 +5,10 @@
     color-scheme: dark;
   }
 
+  html:not(.dark) {
+    color-scheme: light;
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: rgba(161, 161, 170, 0.25) transparent;
@@ -23,6 +27,35 @@
   *::-webkit-scrollbar-thumb:hover {
     background-color: rgba(161, 161, 170, 0.45);
   }
+}
+
+html:not(.dark) body,
+html:not(.dark) .bg-zinc-950 {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) .bg-zinc-900,
+html:not(.dark) .bg-zinc-900\/90,
+html:not(.dark) .bg-zinc-900\/95,
+html:not(.dark) .bg-zinc-900\/60,
+html:not(.dark) .bg-zinc-900\/50,
+html:not(.dark) .bg-zinc-900\/40,
+html:not(.dark) .bg-zinc-900\/30 {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) .border-zinc-800,
+html:not(.dark) .border-zinc-800\/70,
+html:not(.dark) .border-zinc-800\/80 {
+  border-color: #e2e8f0 !important;
+}
+
+html:not(.dark) .text-zinc-100,
+html:not(.dark) .text-zinc-200,
+html:not(.dark) .text-zinc-300 {
+  color: #1e293b !important;
 }
 
 .font-mono-code {

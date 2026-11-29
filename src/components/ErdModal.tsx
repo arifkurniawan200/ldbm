@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Network, X, ZoomIn, ZoomOut } from "lucide-react";
-import { getSchemaRelations } from "../services/ipc";
+import { Download, Network, X, ZoomIn, ZoomOut } from "lucide-react";
+import { exportResultToFile, getSchemaRelations } from "../services/ipc";
 import type { ForeignKeyRelation, TableMeta } from "../types/db";
 
 interface ErdModalProps {
@@ -48,6 +48,35 @@ export function ErdModal({
   const canvasW = Math.max(700, cols * (cardW + gapX) + 60);
   const canvasH = Math.max(460, Math.ceil(tables.length / cols) * (cardH + gapY) + 60);
 
+  const handleExportSvg = async () => {
+    const linesSvg = relations
+      .map((rel) => {
+        const from = positions.get(rel.from_table);
+        const to = positions.get(rel.to_table);
+        if (!from || !to) return "";
+        const x1 = from.x + cardW / 2;
+        const y1 = from.y + cardH / 2;
+        const x2 = to.x + cardW / 2;
+        const y2 = to.y + cardH / 2;
+        return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#38bdf8" stroke-width="1.5"/><text x="${
+          (x1 + x2) / 2
+        }" y="${(y1 + y2) / 2 - 4}" fill="#94a3b8" font-size="10" text-anchor="middle">${rel.from_column} -&gt; ${rel.to_column}</text>`;
+      })
+      .join("");
+    const boxesSvg = tables
+      .map((t) => {
+        const pos = positions.get(t.name) ?? { x: 20, y: 20 };
+        return `<rect x="${pos.x}" y="${pos.y}" width="${cardW}" height="${cardH}" rx="6" fill="#18181b" stroke="#3f3f46"/><text x="${
+          pos.x + 12
+        }" y="${pos.y + 24}" fill="#f4f4f5" font-family="monospace" font-size="12" font-weight="bold">${t.name}</text><text x="${
+          pos.x + 12
+        }" y="${pos.y + 46}" fill="#71717a" font-family="sans-serif" font-size="10">${t.table_type}</text>`;
+      })
+      .join("");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${canvasW}" height="${canvasH}" style="background:#09090b">${linesSvg}${boxesSvg}</svg>`;
+    await exportResultToFile(`erd_${schema}.svg`, "svg", svg);
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={onClose}>
       <div
@@ -63,6 +92,13 @@ export function ErdModal({
             </span>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              onClick={handleExportSvg}
+              className="px-2 py-1 rounded border border-zinc-800 hover:bg-zinc-800 text-zinc-300 flex items-center gap-1 cursor-pointer mr-2"
+              title="Export ERD as SVG"
+            >
+              <Download className="w-3.5 h-3.5" /> Export SVG
+            </button>
             <button
               onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.15).toFixed(2)))}
               className="p-1 rounded border border-zinc-800 hover:bg-zinc-800 cursor-pointer"

@@ -20,6 +20,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Sparkles,
   Square,
   Sun,
   Table2,
@@ -34,6 +35,7 @@ import { ErdModal } from "./components/ErdModal";
 import { ExplainView } from "./components/ExplainView";
 import { HistoryModal } from "./components/HistoryModal";
 import { ImportCsvModal } from "./components/ImportCsvModal";
+import { MockDataModal } from "./components/MockDataModal";
 import { ResultChart } from "./components/ResultChart";
 import { formatCellText, ResultGrid } from "./components/ResultGrid";
 import { SchemaDiffModal } from "./components/SchemaDiffModal";
@@ -154,6 +156,7 @@ export default function App() {
   const [showErdModal, setShowErdModal] = useState(false);
   const [showSchemaDiff, setShowSchemaDiff] = useState(false);
   const [showImportCsv, setShowImportCsv] = useState(false);
+  const [showMockData, setShowMockData] = useState(false);
   const [isPortable, setIsPortable] = useState(false);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
   const [showSqlPreview, setShowSqlPreview] = useState(false);
@@ -1044,12 +1047,21 @@ export default function App() {
             </div>
             <div className="flex items-center gap-1.5 text-zinc-400">
               {activeTab.sourceTable && (
-                <button
-                  onClick={() => setShowImportCsv(true)}
-                  className="px-2 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 flex items-center gap-1 cursor-pointer"
-                >
-                  <Upload className="w-3 h-3" /> Import CSV
-                </button>
+                <>
+                  <button
+                    onClick={() => setShowImportCsv(true)}
+                    className="px-2 py-0.5 rounded border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" /> Import CSV
+                  </button>
+                  <button
+                    onClick={() => setShowMockData(true)}
+                    className="px-2 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 flex items-center gap-1 cursor-pointer"
+                    title="Generate Mock Data Rows"
+                  >
+                    <Sparkles className="w-3 h-3" /> Seed
+                  </button>
+                </>
               )}
               {activeTab.columns.length > 0 && (
                 <>
@@ -1437,6 +1449,22 @@ export default function App() {
           onImported={() => handleApplyTableFilter()}
         />
       )}
+
+      {showMockData &&
+        activeConnId &&
+        activeConn &&
+        activeTab.sourceTable &&
+        activeTab.tableColumns && (
+          <MockDataModal
+            connectionId={activeConnId}
+            kind={activeConn.kind}
+            schema={activeSchema}
+            tableName={activeTab.sourceTable}
+            columns={activeTab.tableColumns}
+            onClose={() => setShowMockData(false)}
+            onSeeded={() => handleApplyTableFilter()}
+          />
+        )}
 
       {showConnModal && (
         <ConnectionModal

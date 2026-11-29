@@ -33,6 +33,17 @@ jobs:
       - name: Build Tauri Windows app (.exe NSIS & .msi)
         run: npm run tauri build
 
+      - name: Sign Windows binaries (if WINDOWS_CERT_PFX_BASE64 secret is set)
+        if: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String("${{ secrets.WINDOWS_CERT_PFX_BASE64 }}"))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -First 1 -ExpandProperty FullName
+          Get-ChildItem -Path src-tauri/target/release -Include *.exe,*.msi -Recurse | ForEach-Object {
+            & $signtool sign /f cert.pfx /p "${{ secrets.WINDOWS_CERT_PASSWORD }}" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+          }
+          Remove-Item cert.pfx -Force
+
       - name: Upload Windows Installer Artifacts
         uses: actions/upload-artifact@v4
         with:
