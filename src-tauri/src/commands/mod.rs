@@ -306,3 +306,56 @@ pub async fn delete_query_snippet(state: State<'_, AppState>, id: i64) -> Result
     }
     Ok(())
 }
+
+#[tauri::command]
+pub async fn save_connection_config(
+    state: State<'_, AppState>,
+    config: ConnectionConfig,
+) -> Result<ConnectionConfig, DbError> {
+    if let Some(pw) = config.password.as_deref() {
+        if !pw.is_empty() {
+            let _ = security::save_secret(&config.id, pw);
+        }
+    }
+    if let Some(history) = &state.history {
+        history.save_connection(&config).map_err(DbError::Connection)?;
+    }
+    let mut sanitized = config;
+    sanitized.password = None;
+    Ok(sanitized)
+}
+
+#[tauri::command]
+pub async fn list_connection_configs(
+    state: State<'_, AppState>,
+) -> Result<Vec<ConnectionConfig>, DbError> {
+    let Some(history) = &state.history else {
+        return Ok(vec![]);
+    };
+    history.list_connections().map_err(DbError::Connection)
+}
+
+#[tauri::command]
+pub async fn delete_connection_config(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<(), DbError> {
+    state.connections.write().await.remove(&connection_id);
+    state.connection_names.write().await.remove(&connection_id);
+    let _ = security::delete_secret(&connection_id);
+    if let Some(history) = &state.history {
+        history
+            .delete_connection(&connection_id)
+            .map_err(DbError::Connection)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reconnect_db(
+    state: State<'_, AppState>,
+    config: ConnectionConfig,
+) -> Result<ServerInfo, DbError> {
+    state.connections.write().await.remove(&config.id);
+    connect_db(state, config).await
+}

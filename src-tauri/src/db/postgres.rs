@@ -16,6 +16,7 @@ use super::{
 
 pub struct PostgresEngine {
     conn_str: String,
+    use_ssl: bool,
     client: Mutex<Option<Arc<Client>>>,
 }
 
@@ -25,12 +26,14 @@ impl PostgresEngine {
         let port = config.port.unwrap_or(5432);
         let user = config.username.as_deref().unwrap_or("postgres");
         let pass = config.password.as_deref().unwrap_or("");
+        let use_ssl = config.ssl_mode.as_deref() == Some("require");
         let conn_str = format!(
             "host={} port={} user={} password={} dbname={}",
             host, port, user, pass, config.database
         );
         Self {
             conn_str,
+            use_ssl,
             client: Mutex::new(None),
         }
     }
@@ -42,15 +45,31 @@ impl PostgresEngine {
                 return Ok(Arc::clone(c));
             }
         }
-        let (client, connection) = tokio_postgres::connect(&self.conn_str, NoTls)
-            .await
-            .map_err(|e| DbError::Connection(e.to_string()))?;
 
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
+        let arc_client = if self.use_ssl {
+            let mut root_store = rustls::RootCertStore::empty();
+            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let tls_config = rustls::ClientConfig::builder()
+                .with_root_certificates(root_store)
+                .with_no_client_auth();
+            let connector = tokio_postgres_rustls::MakeRustlsConnect::new(tls_config);
+            let (client, connection) = tokio_postgres::connect(&self.conn_str, connector)
+                .await
+                .map_err(|e| DbError::Connection(e.to_string()))?;
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            Arc::new(client)
+        } else {
+            let (client, connection) = tokio_postgres::connect(&self.conn_str, NoTls)
+                .await
+                .map_err(|e| DbError::Connection(e.to_string()))?;
+            tokio::spawn(async move {
+                let _ = connection.await;
+            });
+            Arc::new(client)
+        };
 
-        let arc_client = Arc::new(client);
         *guard = Some(Arc::clone(&arc_client));
         Ok(arc_client)
     }

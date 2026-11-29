@@ -11,6 +11,8 @@ export interface ConnectionConfig {
   database: string;
   username?: string;
   password?: string;
+  ssl_mode?: "disable" | "require";
+  auto_connect?: boolean;
 }
 
 export interface ServerInfo {

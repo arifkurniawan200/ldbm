@@ -4,6 +4,8 @@ use std::sync::Mutex;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use crate::db::{ConnectionConfig, DbKind, EnvTag};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub id: i64,
@@ -45,6 +47,19 @@ impl HistoryStore {
                 title TEXT NOT NULL,
                 sql TEXT NOT NULL,
                 created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+            );
+            CREATE TABLE IF NOT EXISTS saved_connections (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                env TEXT NOT NULL,
+                host TEXT,
+                port INTEGER,
+                database_name TEXT NOT NULL,
+                username TEXT,
+                ssl_mode TEXT,
+                auto_connect INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
             );",
         )
         .map_err(|e| e.to_string())?;
@@ -150,6 +165,104 @@ impl HistoryStore {
         let guard = self.conn.lock().map_err(|e| e.to_string())?;
         guard
             .execute("DELETE FROM saved_queries WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn save_connection(&self, cfg: &ConnectionConfig) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let kind_str = match cfg.kind {
+            DbKind::Sqlite => "sqlite",
+            DbKind::Postgres => "postgres",
+            DbKind::Mysql => "mysql",
+        };
+        let env_str = match cfg.env {
+            EnvTag::Dev => "dev",
+            EnvTag::Staging => "staging",
+            EnvTag::Prod => "prod",
+        };
+        guard
+            .execute(
+                "INSERT INTO saved_connections (id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, datetime('now', 'localtime'))
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   kind = excluded.kind,
+                   env = excluded.env,
+                   host = excluded.host,
+                   port = excluded.port,
+                   database_name = excluded.database_name,
+                   username = excluded.username,
+                   ssl_mode = excluded.ssl_mode,
+                   auto_connect = excluded.auto_connect,
+                   updated_at = datetime('now', 'localtime')",
+                params![
+                    cfg.id,
+                    cfg.name,
+                    kind_str,
+                    env_str,
+                    cfg.host,
+                    cfg.port.map(|p| p as i64),
+                    cfg.database,
+                    cfg.username,
+                    cfg.ssl_mode,
+                    if cfg.auto_connect.unwrap_or(false) { 1 } else { 0 }
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = guard
+            .prepare(
+                "SELECT id, name, kind, env, host, port, database_name, username, ssl_mode, auto_connect
+                 FROM saved_connections ORDER BY name COLLATE NOCASE ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map([], |r| {
+                let kind_str: String = r.get(2)?;
+                let env_str: String = r.get(3)?;
+                let kind = match kind_str.as_str() {
+                    "postgres" => DbKind::Postgres,
+                    "mysql" => DbKind::Mysql,
+                    _ => DbKind::Sqlite,
+                };
+                let env = match env_str.as_str() {
+                    "prod" => EnvTag::Prod,
+                    "staging" => EnvTag::Staging,
+                    _ => EnvTag::Dev,
+                };
+                Ok(ConnectionConfig {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind,
+                    env,
+                    host: r.get(4)?,
+                    port: r.get::<_, Option<i64>>(5)?.map(|p| p as u16),
+                    database: r.get(6)?,
+                    username: r.get(7)?,
+                    password: None,
+                    ssl_mode: r.get(8)?,
+                    auto_connect: Some(r.get::<_, i64>(9)? != 0),
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut items = Vec::new();
+        for item in rows {
+            items.push(item.map_err(|e| e.to_string())?);
+        }
+        Ok(items)
+    }
+
+    pub fn delete_connection(&self, id: &str) -> Result<(), String> {
+        let guard = self.conn.lock().map_err(|e| e.to_string())?;
+        guard
+            .execute("DELETE FROM saved_connections WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
     }

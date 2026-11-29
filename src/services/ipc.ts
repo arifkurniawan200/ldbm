@@ -246,3 +246,30 @@ export async function deleteConnectionSecret(connectionId: string): Promise<void
     // Ignore keyring errors on delete
   }
 }
+
+export async function saveConnectionConfig(
+  config: ConnectionConfig
+): Promise<ConnectionConfig> {
+  if (!isTauriRuntime()) {
+    const { password: _pw, ...sanitized } = config;
+    return sanitized;
+  }
+  return invoke<ConnectionConfig>("save_connection_config", { config });
+}
+
+export async function listConnectionConfigs(): Promise<ConnectionConfig[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ConnectionConfig[]>("list_connection_configs");
+}
+
+export async function deleteConnectionConfig(connectionId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke("delete_connection_config", { connectionId });
+}
+
+export async function reconnectDb(config: ConnectionConfig): Promise<ServerInfo> {
+  if (!isTauriRuntime()) {
+    return { version: `${config.kind.toUpperCase()} (Browser Preview)`, latency_ms: 4 };
+  }
+  return invoke<ServerInfo>("reconnect_db", { config });
+}

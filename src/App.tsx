@@ -14,13 +14,16 @@ import {
   Network,
   PanelLeft,
   PanelRight,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
+  RotateCw,
   Search,
   Square,
   Sun,
   Table2,
+  Trash2,
   Wand2,
   X,
   Zap,
@@ -37,15 +40,18 @@ import { SqlEditor } from "./components/SqlEditor";
 import {
   cancelQuery,
   connectDb,
+  deleteConnectionConfig,
   executeQueryStream,
   explainQuery,
   exportResultToFile,
   getTableColumns,
   getTableDdl,
+  listConnectionConfigs,
   listIndexes,
   listSchemas,
   listTables,
-  saveConnectionSecret,
+  reconnectDb,
+  saveConnectionConfig,
   saveQuerySnippet,
 } from "./services/ipc";
 import type {
@@ -102,6 +108,7 @@ export default function App() {
   const [showInspector, setShowInspector] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<"json" | "structure" | "indexes" | "ddl">("json");
   const [showConnModal, setShowConnModal] = useState(false);
+  const [editingConn, setEditingConn] = useState<ConnectionConfig | null>(null);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showErdModal, setShowErdModal] = useState(false);
   const [showSchemaDiff, setShowSchemaDiff] = useState(false);
@@ -138,6 +145,27 @@ export default function App() {
   }, [connections]);
 
   useEffect(() => {
+    (async () => {
+      try {
+        const stored = await listConnectionConfigs();
+        if (stored.length > 0) {
+          setConnections(stored);
+          const autoConn = stored.find((c) => c.auto_connect);
+          if (autoConn) {
+            await handleConnect(autoConn);
+          }
+        } else if (connections.length > 0) {
+          for (const legacy of connections) {
+            await saveConnectionConfig(legacy);
+          }
+        }
+      } catch {
+        // Fallback to localStorage connections if unavailable
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
     localStorage.setItem("ldbm_theme", isDark ? "dark" : "light");
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
@@ -167,33 +195,73 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [tabs.length]);
 
+  const loadSchemaForConnection = async (config: ConnectionConfig, versionStr: string) => {
+    setActiveConnId(config.id);
+    setServerVersion(versionStr);
+    const sch = await listSchemas(config.id);
+    setSchemas(sch);
+    const firstSchema = sch[0] ?? (config.kind === "postgres" ? "public" : "main");
+    setActiveSchema(firstSchema);
+    const tbls = await listTables(config.id, firstSchema);
+    setTables(tbls);
+    const map: Record<string, string[]> = {};
+    tbls.forEach((t) => {
+      map[t.name] = [];
+    });
+    setSchemaAutocomplete(map);
+  };
+
   const handleConnect = async (config: ConnectionConfig) => {
     try {
       const info = await connectDb(config);
-      setActiveConnId(config.id);
-      setServerVersion(info.version);
-      const sch = await listSchemas(config.id);
-      setSchemas(sch);
-      const firstSchema = sch[0] ?? (config.kind === "postgres" ? "public" : "main");
-      setActiveSchema(firstSchema);
-      const tbls = await listTables(config.id, firstSchema);
-      setTables(tbls);
-      const map: Record<string, string[]> = {};
-      tbls.forEach((t) => {
-        map[t.name] = [];
+      await loadSchemaForConnection(config, info.version);
+    } catch (err) {
+      updateTab(activeTab.id, {
+        error: `${String(err)} — Tip: click Edit on '${config.name}' if password or SSL needs updating.`,
       });
-      setSchemaAutocomplete(map);
+    }
+  };
+
+  const handleReconnect = async (config: ConnectionConfig) => {
+    try {
+      const info = await reconnectDb(config);
+      await loadSchemaForConnection(config, info.version);
+      updateTab(activeTab.id, { error: null });
     } catch (err) {
       updateTab(activeTab.id, { error: String(err) });
     }
   };
 
   const handleSaveConnection = async (config: ConnectionConfig) => {
-    await saveConnectionSecret(config.id, config.password);
-    const { password: _pw, ...withoutPassword } = config;
-    setConnections((prev) => [...prev, withoutPassword]);
+    const saved = await saveConnectionConfig(config);
+    setConnections((prev) => {
+      const exists = prev.some((c) => c.id === saved.id);
+      return exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [...prev, saved];
+    });
     setShowConnModal(false);
-    await handleConnect(config);
+    setEditingConn(null);
+    await handleReconnect(config);
+  };
+
+  const handleDeleteConnection = async (connId: string) => {
+    await deleteConnectionConfig(connId);
+    setConnections((prev) => prev.filter((c) => c.id !== connId));
+    if (activeConnId === connId) {
+      setActiveConnId(null);
+      setServerVersion("Disconnected");
+      setTables([]);
+      setSchemas([]);
+    }
+  };
+
+  const handleDuplicateConnection = async (conn: ConnectionConfig) => {
+    const copy: ConnectionConfig = {
+      ...conn,
+      id: crypto.randomUUID(),
+      name: `${conn.name} (copy)`,
+    };
+    const saved = await saveConnectionConfig(copy);
+    setConnections((prev) => [...prev, saved]);
   };
 
   const handleRefreshSchema = async () => {
@@ -532,8 +600,15 @@ export default function App() {
       ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
       : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
 
+  const topGuardBorder =
+    activeConn?.env === "prod"
+      ? "border-t-2 border-t-red-500"
+      : activeConn?.env === "staging"
+      ? "border-t-2 border-t-amber-500"
+      : "";
+
   return (
-    <div className="h-screen w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden select-none">
+    <div className={`h-screen w-screen flex flex-col bg-zinc-950 text-zinc-100 overflow-hidden select-none ${topGuardBorder}`}>
       {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
       {/* Top Bar */}
       <header className="h-9 px-3 border-b border-zinc-800 bg-zinc-900/90 flex items-center justify-between text-xs shrink-0">
@@ -553,6 +628,13 @@ export default function App() {
               <span className={`px-1 rounded text-[10px] font-semibold border uppercase ${envBadgeColor}`}>
                 {activeConn.env}
               </span>
+              <button
+                onClick={() => handleReconnect(activeConn)}
+                className="ml-1 text-zinc-400 hover:text-sky-400 cursor-pointer"
+                title="Reconnect"
+              >
+                <RotateCw className="w-3 h-3" />
+              </button>
             </div>
           ) : (
             <span className="text-zinc-500">No connection selected</span>
@@ -605,7 +687,10 @@ export default function App() {
                 Connections
               </span>
               <button
-                onClick={() => setShowConnModal(true)}
+                onClick={() => {
+                  setEditingConn(null);
+                  setShowConnModal(true);
+                }}
                 className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3 h-3" /> New
@@ -613,25 +698,25 @@ export default function App() {
             </div>
 
             {/* Connection List */}
-            <div className="max-h-36 overflow-y-auto p-1.5 space-y-0.5 border-b border-zinc-800 text-xs">
+            <div className="max-h-40 overflow-y-auto p-1.5 space-y-0.5 border-b border-zinc-800 text-xs">
               {connections.length === 0 ? (
                 <div className="px-2 py-2 text-zinc-500 text-center">
-                  Click <b>+ New</b> to connect SQLite or PostgreSQL.
+                  Click <b>+ New</b> to connect SQLite, PostgreSQL, or MySQL.
                 </div>
               ) : (
                 connections.map((conn) => (
-                  <button
+                  <div
                     key={conn.id}
                     onClick={() => handleConnect(conn)}
-                    className={`w-full text-left px-2 py-1 rounded flex items-center justify-between cursor-pointer ${
+                    className={`group w-full text-left px-2 py-1 rounded flex items-center justify-between cursor-pointer ${
                       conn.id === activeConnId
                         ? "bg-sky-500/15 text-sky-300 font-medium"
                         : "hover:bg-zinc-800/70 text-zinc-300"
                     }`}
                   >
-                    <span className="truncate flex items-center gap-1.5">
+                    <span className="truncate flex items-center gap-1.5 min-w-0">
                       <span
-                        className={`w-1.5 h-1.5 rounded-full ${
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                           conn.env === "prod"
                             ? "bg-red-500"
                             : conn.env === "staging"
@@ -639,10 +724,59 @@ export default function App() {
                             : "bg-emerald-500"
                         }`}
                       />
-                      {conn.name}
+                      <span className="truncate">{conn.name}</span>
                     </span>
-                    <span className="text-[10px] text-zinc-500 uppercase">{conn.kind}</span>
-                  </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="text-[10px] text-zinc-500 uppercase group-hover:hidden">
+                        {conn.kind}
+                      </span>
+                      <div className="hidden group-hover:flex items-center gap-1 text-zinc-400">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleReconnect(conn);
+                          }}
+                          className="hover:text-sky-400 cursor-pointer"
+                          title="Reconnect"
+                        >
+                          <RotateCw className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingConn(conn);
+                            setShowConnModal(true);
+                          }}
+                          className="hover:text-amber-400 cursor-pointer"
+                          title="Edit Config"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDuplicateConnection(conn);
+                          }}
+                          className="hover:text-zinc-200 cursor-pointer"
+                          title="Duplicate"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (window.confirm(`Delete connection '${conn.name}'?`)) {
+                              handleDeleteConnection(conn.id);
+                            }
+                          }}
+                          className="hover:text-red-400 cursor-pointer"
+                          title="Delete"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 ))
               )}
             </div>
@@ -1137,7 +1271,11 @@ export default function App() {
 
       {showConnModal && (
         <ConnectionModal
-          onClose={() => setShowConnModal(false)}
+          initialConfig={editingConn}
+          onClose={() => {
+            setShowConnModal(false);
+            setEditingConn(null);
+          }}
           onSave={handleSaveConnection}
         />
       )}

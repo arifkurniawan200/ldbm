@@ -39,6 +39,10 @@ pub fn run() {
             commands::save_query_snippet,
             commands::list_query_snippets,
             commands::delete_query_snippet,
+            commands::save_connection_config,
+            commands::list_connection_configs,
+            commands::delete_connection_config,
+            commands::reconnect_db,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LDBM application");

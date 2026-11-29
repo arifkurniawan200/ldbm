@@ -57,6 +57,10 @@ pub struct ConnectionConfig {
     pub database: String,
     pub username: Option<String>,
     pub password: Option<String>,
+    #[serde(default)]
+    pub ssl_mode: Option<String>,
+    #[serde(default)]
+    pub auto_connect: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

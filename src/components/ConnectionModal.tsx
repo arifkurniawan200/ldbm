@@ -5,24 +5,32 @@ import { isTauriRuntime, testConnection } from "../services/ipc";
 import type { ConnectionConfig, DbKind, EnvTag } from "../types/db";
 
 interface ConnectionModalProps {
+  initialConfig?: ConnectionConfig | null;
   onClose: () => void;
   onSave: (config: ConnectionConfig) => void;
 }
 
-export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
-  const [name, setName] = useState("local-sqlite");
-  const [kind, setKind] = useState<DbKind>("sqlite");
-  const [env, setEnv] = useState<EnvTag>("dev");
-  const [host, setHost] = useState("localhost");
-  const [port, setPort] = useState(5432);
-  const [database, setDatabase] = useState("");
-  const [username, setUsername] = useState("postgres");
+export function ConnectionModal({ initialConfig, onClose, onSave }: ConnectionModalProps) {
+  const isEdit = Boolean(initialConfig);
+  const [name, setName] = useState(initialConfig?.name ?? "local-sqlite");
+  const [kind, setKind] = useState<DbKind>(initialConfig?.kind ?? "sqlite");
+  const [env, setEnv] = useState<EnvTag>(initialConfig?.env ?? "dev");
+  const [host, setHost] = useState(initialConfig?.host ?? "localhost");
+  const [port, setPort] = useState(initialConfig?.port ?? 5432);
+  const [database, setDatabase] = useState(initialConfig?.database ?? "");
+  const [username, setUsername] = useState(initialConfig?.username ?? "postgres");
   const [password, setPassword] = useState("");
+  const [sslMode, setSslMode] = useState<"disable" | "require">(
+    initialConfig?.ssl_mode ?? "disable"
+  );
+  const [autoConnect, setAutoConnect] = useState<boolean>(
+    initialConfig?.auto_connect ?? false
+  );
   const [testResult, setTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [testing, setTesting] = useState(false);
 
   const buildConfig = (): ConnectionConfig => ({
-    id: crypto.randomUUID(),
+    id: initialConfig?.id ?? crypto.randomUUID(),
     name: name.trim() || "Unnamed Connection",
     kind,
     env,
@@ -30,7 +38,9 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
     port: kind !== "sqlite" ? port : undefined,
     database: database.trim(),
     username: kind !== "sqlite" ? username : undefined,
-    password: kind !== "sqlite" ? password : undefined,
+    password: kind !== "sqlite" && password ? password : undefined,
+    ssl_mode: kind !== "sqlite" ? sslMode : undefined,
+    auto_connect: autoConnect,
   });
 
   const handleKindChange = (nextKind: DbKind) => {
@@ -83,7 +93,7 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
         <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm">
             <Database className="w-4 h-4 text-sky-400" />
-            New Database Connection
+            {isEdit ? "Edit Database Connection" : "New Database Connection"}
           </div>
           <button onClick={onClose} className="text-zinc-400 hover:text-zinc-200 cursor-pointer">
             <X className="w-4 h-4" />
@@ -176,26 +186,51 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
           </div>
 
           {kind !== "sqlite" && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-zinc-400 mb-1">Username</label>
-                <input
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 focus:outline-none focus:border-sky-500"
-                />
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-zinc-400 mb-1">Username</label>
+                  <input
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-zinc-400 mb-1">
+                    Password {isEdit && <span className="text-zinc-500">(leave blank to keep)</span>}
+                  </label>
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
               </div>
               <div>
-                <label className="block text-zinc-400 mb-1">Password</label>
-                <input
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                <label className="block text-zinc-400 mb-1">SSL / TLS Mode</label>
+                <select
+                  value={sslMode}
+                  onChange={(e) => setSslMode(e.target.value as "disable" | "require")}
                   className="w-full px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 focus:outline-none focus:border-sky-500"
-                />
+                >
+                  <option value="disable">Disable (Local / Private Network)</option>
+                  <option value="require">Require TLS (Cloud / Neon / Supabase / RDS)</option>
+                </select>
               </div>
-            </div>
+            </>
           )}
+
+          <label className="flex items-center gap-2 text-zinc-300 pt-1 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoConnect}
+              onChange={(e) => setAutoConnect(e.target.checked)}
+              className="accent-sky-500"
+            />
+            <span>Auto-connect on startup</span>
+          </label>
 
           {testResult && (
             <div
@@ -230,7 +265,7 @@ export function ConnectionModal({ onClose, onSave }: ConnectionModalProps) {
                 type="submit"
                 className="px-3 py-1.5 rounded bg-sky-500 text-zinc-950 font-semibold hover:bg-sky-400 cursor-pointer"
               >
-                Save & Connect
+                {isEdit ? "Update & Connect" : "Save & Connect"}
               </button>
             </div>
           </div>
